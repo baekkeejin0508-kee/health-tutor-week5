@@ -43,6 +43,32 @@ def _demo_app():
 
 
 class IntegratedAppTest(unittest.TestCase):
+    def test_student_can_open_saved_reports_for_both_login_modes(self):
+        unit = next(iter(UNIT_CATALOG))
+        for mode in ("access_code", "google"):
+            with self.subTest(login_mode=mode):
+                identity = AppIdentity("student-test", "", "백합", "student", "1반", login_method=mode,
+                                       flower_alias_only=mode == "google")
+                backend = Mock()
+                backend.get_student_team.return_value = None
+                backend.get_user_profile.return_value = {}
+                backend.list_student_submissions.return_value = []
+                backend.get_learning_snapshot.return_value = {"hq_unit_questions": [{"question": "학생이 작성한 질문"}]}
+                at = AppTest.from_file("student_submission.py", default_timeout=30)
+                at.secrets["firebase"] = {"enabled": True}
+                at.session_state["hq_identity"] = identity.as_dict()
+                with (patch("firebase_integration.get_backend", return_value=backend),
+                      patch("learning_record_view.learning_record_pdf", return_value=b"%PDF-1.4") as pdf):
+                    at.run()
+                    backend.get_learning_snapshot.assert_not_called()
+                    at.toggle(key="open_learning_record_student").set_value(True).run()
+                    self.assertFalse(at.exception)
+                    backend.get_learning_snapshot.assert_called_once_with(identity, unit)
+                    self.assertIn(("내가 작성한 단원 질문", "학생이 작성한 질문"), pdf.call_args.args[0])
+                    labels = [item.proto.label for item in at.get("download_button")]
+                    self.assertIn("학습기록 엑셀(.xlsx) 받기", labels)
+                    self.assertIn("학습기록 PDF 받기", labels)
+
     def test_selecting_team_in_submission_opens_recording_instructions(self):
         identity = AppIdentity("student-test", "", "백합", "student", "1반", login_method="access_code")
         backend = Mock()

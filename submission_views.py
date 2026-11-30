@@ -5,7 +5,6 @@ from time import monotonic
 import streamlit as st
 
 from answer_quality import invalid_saved_team_answer, redact_access_codes
-from assessment_pdf import learning_record_pdf
 
 
 def inject_attachment_styles():
@@ -58,16 +57,6 @@ def render_original_file(backend, identity, item, index, file_info, location):
         elif content_type.startswith("image/"):
             st.image(url)
         st.link_button("원본을 새 탭에서 열기", url, icon=":material/open_in_new:")
-
-
-def render_learning_record(snapshot, submissions, *, key, teacher=False, private_labels=(), already_open=False):
-    if not already_open and not st.toggle("개인 통합 학습기록 PDF 보기", key=f"learning_record_{key}"):
-        return
-    updated = learning_record_pdf(snapshot, submissions, teacher=teacher, private_labels=private_labels)
-    st.pdf(updated, key=f"learning_pdf_{key}", alt="개인 통합 학습기록")
-    st.download_button("통합 학습기록 PDF 다운로드", data=updated, mime="application/pdf",
-                       file_name="HEALTH_QUEST_개인_통합학습기록.pdf", key=f"save_learning_pdf_{key}",
-                       on_click="ignore")
 
 
 def submission_status(record, default):

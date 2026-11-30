@@ -19,7 +19,8 @@ from firebase_integration import (
     LEAD_TEACHER_EMAIL, PRODUCTION_GOOGLE_CLASSROOM, current_identity, get_backend, load_firebase_settings,
 )
 from quest_data import UNIT_CATALOG
-from submission_views import inject_attachment_styles, render_learning_record, render_original_file, submission_status
+from learning_record_view import render_learning_record
+from submission_views import inject_attachment_styles, render_original_file, submission_status
 from student_access import (
     MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
     record_uses_access_code, team_display_name,
@@ -508,8 +509,9 @@ with st.expander("등록 학생과 개인 성장기록"):
             related = [item for item in submissions if
                        item.get("unit_name") == record_unit and uid and
                        (item.get("student_uid") == uid or uid in item.get("team_member_uids", []))]
-            render_learning_record(record, related, key=report_key, teacher=True,
-                                   private_labels=(profile.get("roster_name"), profile.get("student_number")))
+            if st.toggle("개인 통합 학습기록 · 엑셀 / PDF", key=f"learning_record_{report_key}"):
+                render_learning_record(record, related, key=report_key, teacher=True,
+                                       private_labels=(profile.get("roster_name"), profile.get("student_number")))
             answers = record.get("hq_submissions") or {}
             for mission_id, result in answers.items():
                 st.caption(record.get("mission_titles", {}).get(mission_id, mission_id))

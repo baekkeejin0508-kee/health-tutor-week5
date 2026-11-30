@@ -4,6 +4,7 @@ import streamlit as st
 from answer_quality import ACCESS_CODE, displayed_submission_answer, invalid_saved_team_answer, redact_access_codes
 
 from evaluation_rubrics import status_label
+from learning_record_view import render_learning_record
 from quest_data import UNIT_CATALOG
 
 from firebase_integration import (
@@ -14,7 +15,7 @@ from firebase_integration import (
 )
 from submission_sample import alias_worksheet, sample_workbook
 from student_access import team_display_name
-from submission_views import inject_attachment_styles, render_learning_record, render_original_file, submission_status
+from submission_views import inject_attachment_styles, render_original_file, submission_status
 
 
 st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon="📤", layout="wide")
@@ -29,6 +30,31 @@ if identity.role != "student":
     st.stop()
 inject_attachment_styles()
 
+
+def show_learning_record(unit=None, submissions=None):
+    st.subheader("내 학습기록 · 엑셀 / PDF", anchor=False)
+    st.caption("앱에 저장한 답안, 성찰, 교사 평가를 단원별 파일에 자동으로 채웁니다.")
+    key = "focused" if unit else "student"
+    if not st.toggle("내 학습기록 열기", key=f"open_learning_record_{key}"):
+        return
+    if not unit:
+        units = list(UNIT_CATALOG)
+        current_unit = st.session_state.get("hq_selected_unit")
+        unit = st.selectbox("학습기록 단원", units, index=units.index(current_unit) if current_unit in units else 0,
+                            key="learning_record_unit")
+    try:
+        backend = get_backend(settings)
+        snapshot = backend.get_learning_snapshot(identity, unit)
+        records = backend.list_student_submissions(identity) if submissions is None else submissions
+        profile = (backend.get_user_profile(identity.uid) or {}) if identity.flower_alias_only else {}
+        render_learning_record(
+            {**snapshot, "student_name": identity.name, "class_id": identity.class_id, "hq_selected_unit": unit},
+            records, key=key, private_labels=(profile.get("roster_name"), profile.get("student_number")),
+        )
+    except Exception:
+        st.warning("통합 학습기록을 불러오지 못했습니다. 다시 시도해 주세요.")
+
+
 def show_receipts(focused_id: str = "") -> None:
     try:
         backend = get_backend(settings)
@@ -36,11 +62,13 @@ def show_receipts(focused_id: str = "") -> None:
     except Exception as exc:
         st.error(f"제출 기록을 불러오지 못했습니다. 다시 시도해 주세요. ({type(exc).__name__})")
         return
-    all_records = records
     if focused_id:
+        all_records = records
         records = [item for item in records if item.get("submission_id") == focused_id]
         if not records:
             st.warning("이 계정에서 해당 제출을 확인할 수 없습니다.")
+        elif records[0].get("unit_name") in UNIT_CATALOG:
+            show_learning_record(records[0]["unit_name"], all_records)
     for item in sorted(records, key=lambda value: str(value.get("submitted_at", "")), reverse=True):
         with st.container(border=True):
             invalid_answer = invalid_saved_team_answer(item)
@@ -83,19 +111,6 @@ def show_receipts(focused_id: str = "") -> None:
         st.info("이 단원의 모둠 최종 답안은 아직 제출되지 않았습니다.")
         if st.button("모의상황실습에서 공동 답안 작성", key="start_missing_team_answer"):
             st.switch_page("app_rag_pbl.py")
-    if display_unit in UNIT_CATALOG:
-        if st.toggle("개인 통합 학습기록 PDF 보기", key=f"load_student_record_{focused_id}"):
-            try:
-                snapshot = backend.get_learning_snapshot(identity, display_unit)
-                profile = backend.get_user_profile(identity.uid) if identity.flower_alias_only else {}
-                profile = profile or {}
-                render_learning_record(
-                    {**snapshot, "student_name": identity.name, "class_id": identity.class_id, "hq_selected_unit": display_unit},
-                    all_records, key=f"student_{focused_id}", already_open=True,
-                    private_labels=(profile.get("roster_name"), profile.get("student_number")),
-                )
-            except Exception:
-                st.warning("통합 학습기록을 불러오지 못했습니다. 다시 시도해 주세요.")
 
 
 def clear_receipt_focus() -> None:
@@ -139,6 +154,8 @@ if focused_receipt:
 
 st.title("수행평가 자료 제출", anchor=False)
 st.caption(identity.name if identity.uses_flower_alias else f"{identity.class_id} · {identity.student_number} {identity.name}")
+show_learning_record()
+st.divider()
 st.info("기존 Excel 학습지와 개별 파일은 이 화면에서 제출하세요. 모둠 최종 수행평가는 모의상황실습 마지막 화면에서 제출합니다.")
 st.info("실제 환자의 얼굴·이름·연락처·진료정보가 포함된 파일은 제출하지 마세요.", icon=":material/privacy_tip:")
 if not identity.uses_flower_alias:
