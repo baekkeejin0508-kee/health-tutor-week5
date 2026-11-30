@@ -10,6 +10,7 @@ from firebase_integration import (
     FirebaseBackend,
     FirebaseSettings,
     LEAD_TEACHER_EMAIL,
+    PRODUCTION_CLASSROOM,
     resolve_role,
     require_role,
     safe_storage_name,
@@ -42,6 +43,27 @@ class FirebaseAuthorizationTest(unittest.TestCase):
     def test_teacher_allowlist_is_case_insensitive(self):
         self.assertEqual(resolve_role("Teacher@Example.com", ["teacher@example.com"]), "teacher")
         self.assertEqual(resolve_role("student@example.com", ["teacher@example.com"]), "student")
+
+    def test_new_classroom_uses_separate_codes_and_submission_storage(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.settings = FirebaseSettings(student_login_mode="access_code", classroom_cohort=PRODUCTION_CLASSROOM)
+        backend.db = Mock()
+        backend.bucket = Mock()
+        backend.bucket.name = "bucket"
+        backend._cohort_root = Mock(path=f"classroom_cohorts/{PRODUCTION_CLASSROOM}")
+        legacy_uid = "a" * 32
+        digest = code_digest(generate_access_code())
+        scoped = backend._cohort_root.collection.return_value.document.return_value
+        scoped.get.return_value.to_dict.return_value = None
+        self.assertIsNone(backend.verify_student_access(legacy_uid, digest))
+        backend._cohort_root.collection.assert_called_with("student_access")
+        backend.db.collection.assert_not_called()
+        with self.assertRaises(ValueError):
+            backend.signed_download_url(self.teacher, "gs://bucket/classes/1반/test.pdf")
+        backend.signed_download_url(
+            self.teacher, f"gs://bucket/classroom_cohorts/{PRODUCTION_CLASSROOM}/classes/1반/new.pdf",
+        )
+        backend.bucket.blob.assert_called_once_with(f"classroom_cohorts/{PRODUCTION_CLASSROOM}/classes/1반/new.pdf")
 
     def test_student_cannot_access_teacher_operation(self):
         with self.assertRaises(AuthorizationError):

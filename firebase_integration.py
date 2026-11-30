@@ -39,6 +39,7 @@ from student_access import (
 
 
 DEFAULT_CLASSES = ("1반", "2반", "3반", "4반", "5반")
+PRODUCTION_CLASSROOM = "classroom-20261130"
 LEAD_TEACHER_EMAIL = "baekkeejin0508@gmail.com"
 _firebase_app_init_lock = Lock()
 ALLOWED_UPLOAD_TYPES = {
@@ -82,6 +83,7 @@ class FirebaseSettings:
     teacher_emails: tuple[str, ...] = ()
     class_ids: tuple[str, ...] = DEFAULT_CLASSES
     student_login_mode: str = "google"
+    classroom_cohort: str = ""
 
     @property
     def configured(self) -> bool:
@@ -172,6 +174,7 @@ def load_firebase_settings() -> FirebaseSettings:
         service_account=service_account,
         teacher_emails=teachers,
         class_ids=classes,
+        classroom_cohort=str(st.session_state.get("hq_classroom_cohort", "")),
         student_login_mode=login_mode,
     )
 
@@ -330,11 +333,23 @@ class FirebaseBackend:
         self.settings = settings
         self.db = firestore.client(app=app)
         self.bucket = storage.bucket(app=app)
+        self._cohort_root = (
+            self.db.collection("classroom_cohorts").document(settings.classroom_cohort)
+            if settings.classroom_cohort else None
+        )
+
+    def _collection(self, name: str):
+        root = getattr(self, "_cohort_root", None)
+        return root.collection(name) if root is not None else self.db.collection(name)
+
+    def _storage_path(self, path: str) -> str:
+        root = getattr(self, "_cohort_root", None)
+        return f"{root.path}/{path}" if root is not None else path
 
     def get_user_profile(self, uid: str) -> dict[str, Any] | None:
         if not uid:
             return None
-        snapshot = self.db.collection("users").document(uid).get()
+        snapshot = self._collection("users").document(uid).get()
         return snapshot.to_dict() if snapshot.exists else None
 
     def issue_student_access_codes(self, teacher: AppIdentity, class_id: str, count: int) -> list[dict[str, str]]:
@@ -344,8 +359,8 @@ class FirebaseBackend:
         if not 1 <= count <= MAX_CODES_PER_CLASS:
             raise ValueError(f"발급 수를 1~{MAX_CODES_PER_CLASS}개로 입력해 주세요.")
         now = datetime.now(timezone.utc)
-        counter_ref = self.db.collection("student_access_counters").document(class_id)
-        access_collection = self.db.collection("student_access")
+        counter_ref = self._collection("student_access_counters").document(class_id)
+        access_collection = self._collection("student_access")
         credentials = [(uuid.uuid4().hex, generate_access_code()) for _ in range(count)]
 
         @self._firestore.transactional
@@ -374,7 +389,7 @@ class FirebaseBackend:
         return issue(self.db.transaction())
 
     def _available_alias_refs(self, class_id, transaction):
-        collection = self.db.collection("student_aliases")
+        collection = self._collection("student_aliases")
         pool = class_flower_aliases(self.settings.class_ids, class_id)
         refs = {alias: collection.document(f"{class_id}_{alias}") for alias in pool}
         occupied = {doc.id for doc in self.db.get_all(list(refs.values()), transaction=transaction) if doc.exists}
@@ -389,9 +404,9 @@ class FirebaseBackend:
 
         @self._firestore.transactional
         def normalize(transaction):
-            access = self.db.collection("student_access")
-            users = self.db.collection("users")
-            aliases = self.db.collection("student_aliases")
+            access = self._collection("student_access")
+            users = self._collection("users")
+            aliases = self._collection("student_aliases")
             planned = []
             for class_id in self.settings.class_ids:
                 query = access.where(filter=FieldFilter("class_id", "==", class_id))
@@ -440,7 +455,7 @@ class FirebaseBackend:
         @self._firestore.transactional
         def assign(transaction):
             now = datetime.now(timezone.utc)
-            refs = [self.db.collection("student_access").document(uid) for uid in pending]
+            refs = [self._collection("student_access").document(uid) for uid in pending]
             eligible = [doc for doc in self.db.get_all(refs, transaction=transaction)
                         if doc.exists and not doc.to_dict().get("alias") and doc.to_dict()["expires_at"] > now]
             candidates = self._available_alias_refs(class_id, transaction)[:len(eligible)]
@@ -456,7 +471,7 @@ class FirebaseBackend:
 
         if self.settings.student_login_mode != "access_code" or not re.fullmatch(r"[0-9a-f]{64}", code_hash):
             return None
-        matches = self.db.collection("student_access").where(
+        matches = self._collection("student_access").where(
             filter=FieldFilter("code_hash", "==", code_hash)
         ).limit(1).get()
         return (matches[0].id, matches[0].to_dict()) if matches else None
@@ -464,7 +479,7 @@ class FirebaseBackend:
     def verify_student_access(self, uid: str, code_hash: str) -> dict[str, Any] | None:
         if self.settings.student_login_mode != "access_code" or not re.fullmatch(r"[0-9a-f]{32}", uid):
             return None
-        credential = self.db.collection("student_access").document(uid).get().to_dict()
+        credential = self._collection("student_access").document(uid).get().to_dict()
         if not credential or credential.get("code_hash") != code_hash:
             return None
         if credential["expires_at"] <= datetime.now(timezone.utc):
@@ -475,7 +490,7 @@ class FirebaseBackend:
         require_role(teacher, "teacher")
         return [
             {"uid": doc.id, **{key: value for key, value in doc.to_dict().items() if key != "code_hash"}}
-            for doc in self.db.collection("student_access").stream()
+            for doc in self._collection("student_access").stream()
         ]
 
     def reissue_student_access_code(self, teacher: AppIdentity, uid: str) -> dict[str, str]:
@@ -487,7 +502,7 @@ class FirebaseBackend:
             raise ValueError("개별코드 방식이 꺼져 있습니다.")
         if not uids or len(uids) != len(set(uids)) or len(uids) > MAX_CODES_PER_CLASS * len(self.settings.class_ids):
             raise ValueError("재발급할 학생 목록을 확인해 주세요.")
-        collection = self.db.collection("student_access")
+        collection = self._collection("student_access")
         replacements = [(uid, collection.document(uid), generate_access_code()) for uid in uids]
 
         @self._firestore.transactional
@@ -509,8 +524,8 @@ class FirebaseBackend:
     def claim_student_alias(self, uid: str, code_hash: str, alias: str) -> bool:
         if not self.verify_student_access(uid, code_hash):
             raise AuthorizationError("접속코드를 다시 입력해 주세요.")
-        credential_ref = self.db.collection("student_access").document(uid)
-        profile_ref = self.db.collection("users").document(uid)
+        credential_ref = self._collection("student_access").document(uid)
+        profile_ref = self._collection("users").document(uid)
 
         @self._firestore.transactional
         def claim(transaction):
@@ -522,7 +537,7 @@ class FirebaseBackend:
             class_id = credential["class_id"]
             if alias not in class_flower_aliases(self.settings.class_ids, class_id):
                 raise ValueError("이 학급의 목록에서 꽃 별명을 선택해 주세요.")
-            alias_ref = self.db.collection("student_aliases").document(f"{class_id}_{alias}")
+            alias_ref = self._collection("student_aliases").document(f"{class_id}_{alias}")
             if alias_ref.get(transaction=transaction).exists:
                 return False
             transaction.create(alias_ref, {"class_id": class_id, "alias": alias, "uid": uid})
@@ -539,7 +554,7 @@ class FirebaseBackend:
     def _class_aliases(self, class_id: str) -> list[str]:
         from google.cloud.firestore_v1.base_query import FieldFilter
 
-        docs = self.db.collection("student_aliases").where(
+        docs = self._collection("student_aliases").where(
             filter=FieldFilter("class_id", "==", class_id)
         ).stream()
         return sorted(doc.to_dict()["alias"] for doc in docs)
@@ -553,7 +568,7 @@ class FirebaseBackend:
 
     def _class_teams_document(self, class_id: str, login_mode: str):
         collection = "student_teams" if login_mode == "access_code" else "student_teams_google"
-        return self.db.collection(collection).document(class_id)
+        return self._collection(collection).document(class_id)
 
     def list_class_teams(self, teacher: AppIdentity, class_id: str) -> dict[str, Any]:
         require_role(teacher, "teacher")
@@ -572,11 +587,11 @@ class FirebaseBackend:
         def arrange(transaction):
             teams = (ref.get(transaction=transaction).to_dict() or {}).get("teams", {})
             assigned = {uid for team in teams.values() for uid in team["member_uids"]}
-            query = self.db.collection("users").where(filter=FieldFilter("class_id", "==", class_id))
+            query = self._collection("users").where(filter=FieldFilter("class_id", "==", class_id))
             students = [(doc.id, doc.to_dict()) for doc in query.stream(transaction=transaction)
                         if doc.id not in assigned]
             if code_mode and students:
-                refs = [self.db.collection("student_access").document(uid) for uid, _ in students]
+                refs = [self._collection("student_access").document(uid) for uid, _ in students]
                 now = datetime.now(timezone.utc)
                 active = {doc.id for doc in self.db.get_all(refs, transaction=transaction)
                           if doc.exists and doc.to_dict()["expires_at"] > now}
@@ -613,7 +628,7 @@ class FirebaseBackend:
         if not all(re.fullmatch(uid_pattern, uid) for uid in member_uids):
             raise ValueError("등록된 학생만 모둠에 넣을 수 있습니다.")
         team_ref = self._class_teams_document(class_id, self.settings.student_login_mode)
-        collection = self.db.collection("student_access" if code_mode else "users")
+        collection = self._collection("student_access" if code_mode else "users")
         credentials = [collection.document(uid) for uid in member_uids]
 
         @self._firestore.transactional
@@ -665,7 +680,7 @@ class FirebaseBackend:
             fields.append("google")
         key = json.dumps(fields, ensure_ascii=False)
         submission_id = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-        return self.db.collection("submissions").document(submission_id)
+        return self._collection("submissions").document(submission_id)
 
     def get_team_final_receipt(self, identity: AppIdentity, unit_name: str, team_name: str) -> str | None:
         require_role(identity, "student")
@@ -677,13 +692,13 @@ class FirebaseBackend:
 
     def _team_draft_document(self, identity, unit_name, team):
         final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
-        return self.db.collection("team_simulation_drafts").document(final.id)
+        return self._collection("team_simulation_drafts").document(final.id)
 
     def _team_plan_document(self, identity, unit_name, team):
         draft = self._team_draft_document(identity, unit_name, team)
         members = json.dumps(sorted(team["member_uids"]))
         key = hashlib.sha256(f"{draft.id}:{members}".encode()).hexdigest()[:32]
-        return self.db.collection("team_simulation_plans").document(key)
+        return self._collection("team_simulation_plans").document(key)
 
     def get_team_simulation_plan(self, identity: AppIdentity, unit_name: str) -> dict:
         team = self.get_student_team(identity)
@@ -753,7 +768,7 @@ class FirebaseBackend:
         if error or not content_type.startswith("audio/"):
             raise ValueError(error or "모둠 음성 파일을 첨부해 주세요.")
         ref = self._team_draft_document(identity, unit_name, team)
-        blob = self.bucket.blob(f"team-drafts/{ref.id}/{uuid.uuid4().hex}")
+        blob = self.bucket.blob(self._storage_path(f"team-drafts/{ref.id}/{uuid.uuid4().hex}"))
         blob.upload_from_string(data, content_type=content_type)
         try:
             ref.create({"member_uids": team["member_uids"], "representative_uid": representative_uid,
@@ -784,20 +799,20 @@ class FirebaseBackend:
             "student_number": str(profile.get("student_number", identity.student_number)).strip()[:30],
             "updated_at": self._firestore.SERVER_TIMESTAMP,
         }
-        self.db.collection("users").document(identity.uid).set(allowed, merge=True)
+        self._collection("users").document(identity.uid).set(allowed, merge=True)
 
     def register_code_student_profile(self, identity: AppIdentity) -> None:
         require_role(identity, "student")
         if not identity.uses_access_code:
             raise PermissionError("접속코드 학생만 등록할 수 있습니다.")
-        self.db.collection("users").document(identity.uid).set({
+        self._collection("users").document(identity.uid).set({
             "uid": identity.uid, "display_name": identity.name, "class_id": identity.class_id,
             "role": "student", "login_method": "access_code",
         }, merge=True)
 
     def _learning_document(self, identity: AppIdentity, unit: str):
         unit_key = hashlib.sha256(unit.encode("utf-8")).hexdigest()[:20]
-        return self.db.collection("learning_sessions").document(f"{identity.uid}_{unit_key}")
+        return self._collection("learning_sessions").document(f"{identity.uid}_{unit_key}")
 
     def get_learning_snapshot(self, identity: AppIdentity, unit: str) -> dict[str, Any]:
         require_role(identity, "student")
@@ -864,13 +879,13 @@ class FirebaseBackend:
             storage_id = f"{submission_id}/{attempt_id}"
         elif individual_missions:
             submission_id = hashlib.sha256(f"individual_missions:{identity.uid}:{unit_name}".encode()).hexdigest()[:32]
-            doc = self.db.collection("submissions").document(submission_id)
+            doc = self._collection("submissions").document(submission_id)
             if doc.get().exists:
                 return submission_id
             storage_id = f"{submission_id}/{attempt_id}"
         else:
             submission_id = storage_id = attempt_id
-            doc = self.db.collection("submissions").document(submission_id)
+            doc = self._collection("submissions").document(submission_id)
         stored_files: list[dict[str, Any]] = []
         uploaded_blobs = []
 
@@ -883,7 +898,7 @@ class FirebaseBackend:
 
         try:
             for index, (filename, content_type, data) in enumerate(verified_files, start=1):
-                path = (
+                path = self._storage_path(
                     f"classes/{identity.class_id}/students/{identity.uid}/"
                     f"submissions/{storage_id}/{index:02d}_{safe_storage_name(filename)}"
                 )
@@ -942,7 +957,7 @@ class FirebaseBackend:
         require_role(identity, "student", owner_uid=identity.uid)
         from google.cloud.firestore_v1.base_query import FieldFilter
 
-        collection = self.db.collection("submissions")
+        collection = self._collection("submissions")
         own = collection.where(filter=FieldFilter("student_uid", "==", identity.uid)).stream()
         records = {item.id: item.to_dict() for item in own}
         shared = collection.where(filter=FieldFilter("team_member_uids", "array_contains", identity.uid)).stream()
@@ -951,9 +966,9 @@ class FirebaseBackend:
 
     def list_teacher_dashboard(self, identity: AppIdentity) -> dict[str, list[dict[str, Any]]]:
         require_role(identity, "teacher")
-        users = [item.to_dict() for item in self.db.collection("users").stream()]
-        sessions = [item.to_dict() for item in self.db.collection("learning_sessions").stream()]
-        submissions = [item.to_dict() for item in self.db.collection("submissions").stream()]
+        users = [item.to_dict() for item in self._collection("users").stream()]
+        sessions = [item.to_dict() for item in self._collection("learning_sessions").stream()]
+        submissions = [item.to_dict() for item in self._collection("submissions").stream()]
         return {"users": users, "sessions": sessions, "submissions": submissions}
 
     def save_teacher_feedback(
@@ -969,7 +984,7 @@ class FirebaseBackend:
         require_role(identity, "teacher")
         if status not in {"reviewing", "revision_requested", "evaluated"}:
             raise ValueError("허용되지 않은 평가 상태입니다.")
-        reference = self.db.collection("submissions").document(submission_id)
+        reference = self._collection("submissions").document(submission_id)
         is_lead = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
         if status == "evaluated" and not is_lead:
             raise PermissionError("대표교사만 최종 점수를 반영할 수 있습니다.")
@@ -1009,7 +1024,10 @@ class FirebaseBackend:
         prefix = f"gs://{self.bucket.name}/"
         if not storage_path.startswith(prefix):
             raise ValueError("잘못된 Storage 경로입니다.")
-        blob = self.bucket.blob(storage_path.removeprefix(prefix))
+        path = storage_path.removeprefix(prefix)
+        if not path.startswith(self._storage_path("classes/")):
+            raise ValueError("현재 수업의 제출 파일만 열 수 있습니다.")
+        blob = self.bucket.blob(path)
         return blob.generate_signed_url(expiration=timedelta(minutes=15), method="GET")
 
 
@@ -1047,7 +1065,10 @@ def _user_value(key: str, default: str = "") -> str:
 
 
 def sign_out_student_code() -> None:
+    cohort = st.session_state.get("hq_classroom_cohort")
     st.session_state.clear()
+    if cohort is not None:
+        st.session_state["hq_classroom_cohort"] = cohort
 
 
 def _render_login_landing(settings: FirebaseSettings) -> None:
@@ -1086,7 +1107,10 @@ def _render_login_landing(settings: FirebaseSettings) -> None:
                         sign_out_student_code()
                         st.session_state["hq_access_credentials"] = (match[0], submitted_hash)
                         st.rerun()
-            st.caption("선생님이 발급한 내 코드를 입력하세요. 처음 접속할 때 꽃 별명을 선택합니다.")
+            if settings.classroom_cohort == PRODUCTION_CLASSROOM:
+                st.caption("새 수업에서 받은 개별 접속코드를 입력하세요. 배정된 꽃별명으로 바로 시작합니다.")
+            else:
+                st.caption("선생님이 발급한 내 코드를 입력하세요. 처음 접속할 때 꽃 별명을 선택합니다.")
         elif st.button("Google 계정으로 학생 로그인", type="primary", use_container_width=True):
             st.login("google")
     with teacher_col.container(border=True, height="stretch"):

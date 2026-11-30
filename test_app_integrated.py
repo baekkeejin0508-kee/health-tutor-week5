@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from streamlit.testing.v1 import AppTest
 
-from firebase_integration import AppIdentity
+from firebase_integration import AppIdentity, PRODUCTION_CLASSROOM
 from quest_data import UNIT_CATALOG
 from rag_pbl_single_agent import DiscoveryResult, PBLReview
 from student_access import code_digest, generate_access_code
@@ -225,33 +225,31 @@ class IntegratedAppTest(unittest.TestCase):
         student_uid = "a" * 32
         credential = {
             "class_id": "1반", "access_number": "1반-001",
+            "alias": "백합",
             "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
         }
         backend = Mock()
         backend.find_student_access.return_value = (student_uid, credential)
         backend.verify_student_access.return_value = credential
-        backend.available_student_aliases.return_value = ["백합", "장미"]
         backend.get_learning_snapshot.return_value = {}
-
-        def claim(uid, hashed, alias):
-            self.assertEqual((uid, hashed), (student_uid, code_digest(code)))
-            credential["alias"] = alias
-            return True
-
-        backend.claim_student_alias.side_effect = claim
         at = AppTest.from_file("app_firebase.py", default_timeout=30)
         at.secrets["firebase"] = {"enabled": True}
         at.secrets["authz"] = {"student_login_mode": "access_code"}
-        with patch("firebase_integration.get_backend", return_value=backend):
+        at.session_state["issued_student_codes"] = ["old classroom value"]
+        with patch("firebase_integration.get_backend", return_value=backend) as get_backend:
             at.run()
             self.assertFalse(at.exception)
+            self.assertNotIn("issued_student_codes", at.session_state)
+            self.assertEqual(at.session_state["hq_classroom_cohort"], PRODUCTION_CLASSROOM)
+            self.assertTrue(any("새 수업에서 받은" in caption.value for caption in at.caption))
             self.assertFalse(any(button.label == "Google 계정으로 학생 로그인" for button in at.button))
             next(entry for entry in at.text_input if entry.label == "개별 접속코드").set_value(code)
             next(button for button in at.button if button.label == "학생 로그인").click().run()
             self.assertFalse(at.exception)
-            next(entry for entry in at.selectbox if entry.label == "꽃 별명").select("백합")
-            next(button for button in at.button if button.label == "이 별명으로 시작").click().run()
-            self.assertFalse(at.exception)
+            backend.find_student_access.assert_called_once_with(code_digest(code))
+            self.assertTrue(all(call.args[0].classroom_cohort == PRODUCTION_CLASSROOM
+                                for call in get_backend.call_args_list if call.args))
+            backend.claim_student_alias.assert_not_called()
             registered = at.session_state["hq_identity"]
             self.assertEqual((registered["name"], registered["login_method"]), ("백합", "access_code"))
             self.assertNotIn("access_number", registered)

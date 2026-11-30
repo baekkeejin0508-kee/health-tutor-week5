@@ -28,7 +28,8 @@ def open_simulation() -> None:
     st.switch_page("app_rag_pbl.py")
 
 
-def run_integrated_app(*, firebase_required: bool = False, student_login_mode: str | None = None) -> None:
+def run_integrated_app(*, firebase_required: bool = False, student_login_mode: str | None = None,
+                       classroom_cohort: str = "") -> None:
     """Render the integrated mission-room and simulation application."""
     st.set_page_config(
         page_title="HEALTH QUEST — 통합 간호 PBL",
@@ -36,13 +37,17 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
         layout="wide",
     )
 
+    if st.session_state.get("hq_classroom_cohort", "") != classroom_cohort:
+        st.session_state.clear()
     if student_login_mode:
         st.session_state["hq_fixed_student_login_mode"] = student_login_mode
+    st.session_state["hq_classroom_cohort"] = classroom_cohort
     firebase_settings = load_firebase_settings()
     if firebase_required and not firebase_settings.enabled:
         st.error("Firebase 설정을 확인해 주세요. 학생 자료 보호를 위해 로그인 화면을 열 수 없습니다.")
         st.stop()
     identity = require_authenticated_identity(firebase_settings)
+    st.session_state["hq_classroom_cohort"] = classroom_cohort
     if student_login_mode:
         st.session_state["hq_fixed_student_login_mode"] = student_login_mode
 
