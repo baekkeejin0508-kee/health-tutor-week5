@@ -8,6 +8,7 @@ import re
 from difflib import SequenceMatcher
 import streamlit as st
 import streamlit.components.v1 as components
+from answer_quality import ACCESS_CODE, ORIGINAL_WORK_WARNING, copied_example
 from quest_data import SITE_CONFIG
 from quest_engine import (
     evaluate_mission_submission,
@@ -62,6 +63,28 @@ def _mission_rationale_template() -> str:
         "환자에게서 [관찰한 단서]가 보이므로, [환자안전 원칙]을 위해 "
         "[내가 선택한 행동]을 먼저 해야 한다고 생각합니다. 그 이유는 [본인의 생각]입니다."
     )
+
+
+def _student_originality_ok(text, scope):
+    if ACCESS_CODE.search(text or ""):
+        st.warning("서술에 접속코드를 입력하지 마세요.")
+        return False
+    if not st.session_state.get("hq_firebase_mode"):
+        return True
+    from firebase_integration import current_identity, get_backend
+
+    identity = current_identity()
+    if not identity or identity.role != "student":
+        return True
+    try:
+        get_backend().check_original_work(identity, scope, [text])
+    except ValueError as exc:
+        st.warning(str(exc))
+        return False
+    except Exception:
+        st.error("서술을 확인하지 못했습니다. 다시 시도해 주세요.")
+        return False
+    return True
 
 
 def inject_quest_css(reduce_motion: bool = False):
@@ -962,7 +985,7 @@ def render_unit_inquiry_and_scenario_selection():
         st.text_input(
             "나의 꽃 별명" if access_student else "학번 및 이름 (개인 평가 기록용)",
             key="hq_student_label",
-            placeholder="예: 2101 홍길동",
+            placeholder="" if access_student else "예: 2101 홍길동",
         )
     with save_col:
         st.write("")
@@ -1185,12 +1208,13 @@ def render_mission_runner():
     )
 
     id_col, save_col = st.columns([2.2, 1])
+    alias_student = record_uses_flower_alias(st.session_state.get("hq_identity") or {})
     with id_col:
         st.text_input(
-            "학번 및 이름 (개인 평가 기록용)",
+            "나의 꽃별명" if alias_student else "학번 및 이름 (개인 평가 기록용)",
             key="hq_student_label" if not firebase_mode else None,
             value=st.session_state.get("hq_student_label", "") if firebase_mode else "",
-            placeholder="예: 2101 홍길동",
+            placeholder="" if alias_student else "예: 2101 홍길동",
             disabled=bool(firebase_mode),
         )
     with save_col:
@@ -1284,11 +1308,12 @@ def render_mission_runner():
         st.session_state[f"rat_{m_id}"] = rationale_input
         if not st.session_state.get("hq_student_label", "").strip():
             st.error("개인 평가 기록을 위해 위쪽에 학번 및 이름을 먼저 입력하세요.")
-        elif _is_too_similar(rationale_input, _mission_rationale_template()):
-            st.error("예시 문장틀을 그대로 제출할 수 없습니다. 대괄호 부분을 지우고 관찰한 단서와 본인의 판단 이유를 직접 작성하세요.")
+        elif copied_example(rationale_input, [_mission_rationale_template(), mission.get("hint", ""),
+                                              *mission.get("option_explanations", [])]):
+            st.warning(ORIGINAL_WORK_WARNING)
         elif len((rationale_input or "").strip()) < 10:
             st.error("본인의 생각을 10자 이상 작성하세요. 환자에게서 확인한 단서와 선택한 행동의 이유를 포함하면 좋습니다.")
-        else:
+        elif _student_originality_ok(rationale_input, f"mission:{m_id}"):
             was_ready = simulation_ready(scenario)
             with st.spinner("수업 자료와 안전 원칙을 확인해 서술 피드백을 준비하고 있습니다..."):
                 evaluate_mission_submission(mission, selected_option, rationale_input)
@@ -1351,7 +1376,7 @@ def render_mission_runner():
                 placeholder="놓쳤던 단서와 다음 시도에서 바꿀 판단을 짧게 적어보세요.",
             )
             reflection_saved = st.form_submit_button("성찰 기록 저장", use_container_width=True)
-        if reflection_saved:
+        if reflection_saved and _student_originality_ok(reflection_text, f"reflection:{m_id}"):
             save_mission_reflection(mission, reflection_text)
             save_individual_progress_to_teacher()
             st.toast("성찰 기록을 저장했습니다.")

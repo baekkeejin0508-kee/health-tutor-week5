@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from answer_quality import copied_example, displayed_submission_answer, invalid_saved_team_answer, team_answer_issue
 
 from firebase_integration import (
     AppIdentity,
@@ -380,7 +381,10 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time", transactional=lambda callback: callback)
         backend.db = Mock()
         doc = backend.db.collection.return_value.document.return_value
-        doc.get.return_value.to_dict.return_value = {"activity": "final_simulation", "submission_type": "팀"}
+        doc.get.return_value.to_dict.return_value = {
+            "activity": "final_simulation", "submission_type": "팀",
+            "reflection": "관찰한 단서를 함께 비교한 뒤 안전 확보를 먼저 하기로 합의했습니다.",
+        }
         scores = {"concept": 25, "safety": 20, "collaboration": 15, "communication": 10}
         assistant_teacher = AppIdentity("additional-teacher", "other@example.com", "교사B", "teacher")
         with self.assertRaises(PermissionError):
@@ -447,6 +451,56 @@ class FirebaseAuthorizationTest(unittest.TestCase):
             "teams": {"햇살": {"member_uids": [second.id], "aliases": ["수국"]}},
         })
         self.assertTrue(all(call.args[0] != first.reference for call in transaction.update.call_args_list))
+
+    def test_code_only_team_answer_never_appears_as_a_written_answer(self):
+        sample = "ZZZZZ - 22222 - ZZZZZ - 22222"
+        record = {"activity": "final_simulation", "reflection": sample, "rubric_score": 65}
+        self.assertTrue(team_answer_issue(sample))
+        self.assertTrue(invalid_saved_team_answer(record))
+        self.assertIn("미작성", displayed_submission_answer(record))
+        self.assertNotIn("ZZZZZ", displayed_submission_answer(record))
+        valid = "모둠은 관찰한 단서를 비교한 뒤 안전을 확보하고 담당자에게 보고하기로 합의했습니다."
+        self.assertFalse(team_answer_issue(valid))
+        self.assertTrue(copied_example(valid, [valid + "!"]))
+
+    def test_only_owner_team_or_teacher_can_open_original_attachment(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.db = Mock()
+        backend._sign_submission_file = Mock(return_value="https://files.example.test/private")
+        document = backend.db.collection.return_value.document.return_value
+        document.get.return_value.to_dict.return_value = {
+            "student_uid": "sender", "team_member_uids": [self.student.uid],
+            "files": [{"storage_path": "gs://test/classes/file.pdf"}],
+        }
+        self.assertTrue(backend.submission_file_url(self.student, "a" * 32, 0))
+        self.assertTrue(backend.submission_file_url(self.teacher, "a" * 32, 0))
+        outsider = AppIdentity("another", "", "다른 학생", "student")
+        with self.assertRaises(AuthorizationError):
+            backend.submission_file_url(outsider, "a" * 32, 0)
+        with self.assertRaises(ValueError):
+            backend.submission_file_url(self.teacher, "a" * 32, 1)
+
+    def test_changing_representative_clears_selection_and_rejects_old_revision(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.db = Mock()
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
+        backend.get_student_team = Mock(return_value={
+            "name": "햇살", "member_uids": [self.student.uid, "student-b", "student-c", "student-d"],
+        })
+        plan = Mock()
+        plan.get.return_value.to_dict.return_value = {
+            "representative_uid": self.student.uid, "revision": 0, "scenario": {"id": "A"},
+        }
+        archived = Mock()
+        archived.get.return_value.to_dict.return_value = None
+        backend._team_plan_document = Mock(return_value=plan)
+        backend._team_final_document = Mock(return_value=archived)
+        backend.change_team_representative(self.student, "감염관리", "student-b", revision=0)
+        transaction = backend.db.transaction.return_value
+        transaction.set.assert_called_once_with(plan, {"representative_uid": "student-b", "revision": 1})
+        plan.get.return_value.to_dict.return_value = {"representative_uid": "student-b", "revision": 1}
+        with self.assertRaises(ValueError):
+            backend.change_team_representative(self.student, "감염관리", "student-c", revision=0)
 
     def test_rules_are_deny_by_default(self):
         for path in ("firestore.rules", "storage.rules"):

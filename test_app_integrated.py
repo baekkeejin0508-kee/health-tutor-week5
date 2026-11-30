@@ -172,6 +172,30 @@ class IntegratedAppTest(unittest.TestCase):
             self.assertTrue(any("수국" in caption.value for caption in at.sidebar.caption))
             backend.find_student_access.assert_not_called()
 
+    def test_teacher_sees_code_only_team_submission_as_incomplete_without_the_code(self):
+        teacher = AppIdentity("qa-teacher", "teacher@example.test", "교사", "teacher")
+        submission_id = "a" * 32
+        backend = Mock()
+        backend.list_access_roster.return_value = []
+        backend.list_class_teams.return_value = {}
+        backend.list_teacher_dashboard.return_value = {"users": [], "sessions": [], "submissions": [{
+            "submission_id": submission_id, "activity": "final_simulation", "submission_type": "팀",
+            "class_id": "4반", "team_name": "조약돌", "student_name": "꽃별명",
+            "reflection": "ZZZZZ - 22222 - ZZZZZ - 22222", "login_method": "access_code",
+            "status": "evaluated", "rubric_score": 65,
+        }]}
+        at = AppTest.from_file("teacher_dashboard.py", default_timeout=30)
+        at.secrets["firebase"] = {"enabled": True}
+        at.secrets["authz"] = {"student_login_mode": "access_code"}
+        at.session_state["hq_identity"] = teacher.as_dict()
+        with patch("firebase_integration.get_backend", return_value=backend):
+            at.run()
+        self.assertFalse(at.exception)
+        self.assertTrue(any("미작성" in item.value for item in at.text))
+        self.assertFalse(any("ZZZZZ" in item.value for item in at.text))
+        self.assertEqual(_button_count(at, f"rubric_{submission_id}"), 0)
+        self.assertFalse(at.get("vega_lite_chart"))
+
     def test_teacher_dashboard_opens_and_saves_team_members(self):
         identity = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")
         members = {letter * 32: alias for letter, alias in zip("abcd", ("백합", "장미", "수국", "목련"))}

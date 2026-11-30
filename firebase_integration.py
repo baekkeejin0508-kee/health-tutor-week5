@@ -20,6 +20,7 @@ from threading import Lock
 from typing import Any, Iterable, Mapping
 
 import streamlit as st
+from answer_quality import ACCESS_CODE, ORIGINAL_WORK_WARNING, invalid_saved_team_answer, normalized_answer, team_answer_issue
 
 from evaluation_rubrics import rubric_for_submission, validate_rubric_scores
 
@@ -44,19 +45,21 @@ PRODUCTION_GOOGLE_CLASSROOM = "classroom-google-20261130"
 LEAD_TEACHER_EMAIL = "baekkeejin0508@gmail.com"
 _firebase_app_init_lock = Lock()
 ALLOWED_UPLOAD_TYPES = {
-    "application/pdf": 20 * 1024 * 1024,
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": 20 * 1024 * 1024,
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": 20 * 1024 * 1024,
-    "image/jpeg": 20 * 1024 * 1024,
-    "image/png": 20 * 1024 * 1024,
-    "audio/mpeg": 25 * 1024 * 1024,
-    "audio/wav": 25 * 1024 * 1024,
-    "audio/x-wav": 25 * 1024 * 1024,
-    "audio/webm": 25 * 1024 * 1024,
-    "video/mp4": 100 * 1024 * 1024,
-    "video/webm": 100 * 1024 * 1024,
+    "application/pdf": 5 * 1024 * 1024,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": 5 * 1024 * 1024,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": 5 * 1024 * 1024,
+    "image/jpeg": 5 * 1024 * 1024,
+    "image/png": 5 * 1024 * 1024,
+    "audio/mpeg": 5 * 1024 * 1024,
+    "audio/wav": 5 * 1024 * 1024,
+    "audio/x-wav": 5 * 1024 * 1024,
+    "audio/webm": 5 * 1024 * 1024,
+    "video/mp4": 10 * 1024 * 1024,
+    "video/webm": 10 * 1024 * 1024,
     "text/plain": 1024 * 1024,
 }
+MAX_SUBMISSION_BYTES = 15 * 1024 * 1024
+MAX_NEW_CLASSROOM_UPLOAD_BYTES = 1024 ** 3
 UPLOAD_TYPES_BY_EXTENSION = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -255,6 +258,7 @@ SIMULATION_ANSWER_KEYS = (
 )
 
 LEARNING_KEYS = (
+        "ragpbl_plan_revision",
         "hq_selected_unit",
         "hq_selected_scenario_id",
         "hq_unit_questions",
@@ -351,6 +355,46 @@ class FirebaseBackend:
     def _storage_path(self, path: str) -> str:
         root = getattr(self, "_cohort_root", None)
         return f"{root.path}/{path}" if root is not None else path
+
+    def _reserve_upload_bytes(self, size):
+        if not size or getattr(self, "_cohort_root", None) is None:
+            return
+        if self.settings.classroom_cohort not in {PRODUCTION_CLASSROOM, PRODUCTION_GOOGLE_CLASSROOM}:
+            return
+        ref = self.db.collection("health_quest_upload_limits").document("classroom_uploads")
+
+        @self._firestore.transactional
+        def reserve(transaction):
+            record = ref.get(transaction=transaction).to_dict() or {}
+            total = int(record.get("bytes_reserved", 0)) + size
+            if total > MAX_NEW_CLASSROOM_UPLOAD_BYTES:
+                raise ValueError("수업의 새 업로드 용량 한도에 도달했습니다. 선생님께 문의하세요.")
+            transaction.set(ref, {"bytes_reserved": total})
+
+        reserve(self.db.transaction())
+
+    def check_original_work(self, identity, scope, answers):
+        require_role(identity, "student")
+        normalized = [normalized_answer(answer) for answer in answers]
+        digests = {hashlib.sha256(f"{scope}:{value}".encode()).hexdigest()
+                   for value in normalized if len(value) >= 28}
+        if not digests:
+            return
+        refs = [self._collection("answer_fingerprints").document(value) for value in sorted(digests)]
+
+        @self._firestore.transactional
+        def check(transaction):
+            missing = []
+            for ref in refs:
+                record = ref.get(transaction=transaction).to_dict()
+                if not record:
+                    missing.append(ref)
+                elif record.get("student_uid") != identity.uid:
+                    raise ValueError(ORIGINAL_WORK_WARNING)
+            for ref in missing:
+                transaction.create(ref, {"student_uid": identity.uid})
+
+        check(self.db.transaction())
 
     def get_user_profile(self, uid: str) -> dict[str, Any] | None:
         if not uid:
@@ -692,13 +736,14 @@ class FirebaseBackend:
         require_role(identity, "student")
         doc = self._team_final_document(identity, unit_name, team_name)
         record = doc.get().to_dict()
-        if record and identity.uid in record.get("team_member_uids", []):
+        if record and not invalid_saved_team_answer(record) and identity.uid in record.get("team_member_uids", []):
             return doc.id
         return None
 
-    def _team_draft_document(self, identity, unit_name, team):
+    def _team_draft_document(self, identity, unit_name, team, revision=0):
         final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
-        return self._collection("team_simulation_drafts").document(final.id)
+        key = f"{final.id}-{revision}" if revision else final.id
+        return self._collection("team_simulation_drafts").document(key)
 
     def _team_plan_document(self, identity, unit_name, team):
         draft = self._team_draft_document(identity, unit_name, team)
@@ -728,7 +773,28 @@ class FirebaseBackend:
 
         confirm(self.db.transaction())
 
-    def choose_team_simulation_scenario(self, identity, unit_name, candidate):
+    def change_team_representative(self, identity, unit_name, representative_uid, *, revision):
+        team = self.get_student_team(identity)
+        if not team or representative_uid not in team["member_uids"]:
+            raise ValueError("현재 모둠원 중에서 새 대표를 선택하세요.")
+        ref = self._team_plan_document(identity, unit_name, team)
+        final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
+
+        @self._firestore.transactional
+        def change(transaction):
+            plan = ref.get(transaction=transaction).to_dict() or {}
+            submission = final.get(transaction=transaction).to_dict()
+            if submission and not invalid_saved_team_answer(submission):
+                raise ValueError("최종 제출된 모둠은 대표를 변경할 수 없습니다.")
+            if not plan or plan.get("revision", 0) != revision:
+                raise ValueError("대표가 이미 변경되었습니다. 모둠 기록을 다시 확인하세요.")
+            if plan["representative_uid"] == representative_uid:
+                raise ValueError("기존 대표와 다른 모둠원을 선택해 주세요.")
+            transaction.set(ref, {"representative_uid": representative_uid, "revision": revision + 1})
+
+        change(self.db.transaction())
+
+    def choose_team_simulation_scenario(self, identity, unit_name, candidate, *, revision=0):
         from rag_pbl_single_agent import ScenarioCandidate
 
         scenario = ScenarioCandidate.model_validate(candidate).model_dump(mode="json")
@@ -742,6 +808,8 @@ class FirebaseBackend:
             plan = ref.get(transaction=transaction).to_dict() or {}
             if plan.get("representative_uid") != identity.uid:
                 raise PermissionError("확정된 모둠대표만 모둠 상황을 선택할 수 있습니다.")
+            if plan.get("revision", 0) != revision:
+                raise ValueError("대표가 변경되었습니다. 현재 모둠 상황을 다시 확인하세요.")
             if plan.get("scenario"):
                 if plan["scenario"] != scenario:
                     raise ValueError("모둠 상황이 이미 확정되었습니다.")
@@ -753,35 +821,76 @@ class FirebaseBackend:
     def get_team_draft(self, identity: AppIdentity, unit_name: str):
         team = self.get_student_team(identity)
         if team:
-            draft = self._team_draft_document(identity, unit_name, team).get().to_dict()
-            if draft and draft.get("member_uids") == team["member_uids"]:
+            plan = self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
+            revision = plan.get("revision", 0)
+            draft = self._team_draft_document(identity, unit_name, team, revision).get().to_dict()
+            if (draft and draft.get("member_uids") == team["member_uids"]
+                    and (not plan or draft.get("representative_uid") == plan.get("representative_uid"))
+                    and not invalid_saved_team_answer({"activity": "final_simulation", "reflection": draft.get("answer")})):
                 return draft
         return None
 
-    def save_team_draft(self, identity, unit_name, answer, audio, representative_uid):
+    def save_team_draft(self, identity, unit_name, answer, audio, representative_uid, *, revision=0, video=None):
         team = self.get_student_team(identity)
         if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
             raise ValueError("4~6명 모둠에서 대표자를 선택해 주세요.")
         plan = self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
-        if plan.get("representative_uid") != representative_uid or not plan.get("scenario"):
+        if (plan.get("representative_uid") != representative_uid or not plan.get("scenario")
+                or plan.get("revision", 0) != revision):
             raise ValueError("먼저 모둠대표와 공통 실습 상황을 확정해 주세요.")
         title = plan["scenario"]["title"]
-        if not answer.strip():
-            raise ValueError("모둠 최종 답안을 작성해 주세요.")
+        if issue := team_answer_issue(answer):
+            raise ValueError(issue)
         filename, content_type, data = audio
         content_type = normalize_upload_type(filename, content_type)
         error = validate_upload(filename, content_type, len(data))
         if error or not content_type.startswith("audio/"):
             raise ValueError(error or "모둠 음성 파일을 첨부해 주세요.")
-        ref = self._team_draft_document(identity, unit_name, team)
-        blob = self.bucket.blob(self._storage_path(f"team-drafts/{ref.id}/{uuid.uuid4().hex}"))
-        blob.upload_from_string(data, content_type=content_type)
+        videos = []
+        if video is not None:
+            video_name, supplied_type, video_data = video
+            video_type = normalize_upload_type(video_name, supplied_type)
+            error = validate_upload(video_name, supplied_type, len(video_data))
+            if error or not video_type.startswith("video/"):
+                raise ValueError(error or "모둠 영상은 MP4 또는 WebM을 선택하세요.")
+            videos.append((video_name, video_type, video_data))
+        ref = self._team_draft_document(identity, unit_name, team, revision)
+        plan_ref = self._team_plan_document(identity, unit_name, team)
+        uploads = [(filename, content_type, data), *videos]
+        total_bytes = sum(len(contents) for _, _, contents in uploads)
+        if total_bytes > MAX_SUBMISSION_BYTES:
+            raise ValueError("한 번에 제출하는 첨부파일의 합계는 15 MB 이하여야 합니다.")
+        self._reserve_upload_bytes(total_bytes)
+        blobs = []
+        stored_video = None
+
+        @self._firestore.transactional
+        def save(transaction):
+            live_plan = plan_ref.get(transaction=transaction).to_dict() or {}
+            previous = ref.get(transaction=transaction).to_dict()
+            if live_plan != plan:
+                raise ValueError("대표 또는 모둠 상황이 변경되었습니다. 다시 확인해 주세요.")
+            if previous and not invalid_saved_team_answer({"activity": "final_simulation", "reflection": previous.get("answer")}):
+                raise ValueError("모둠 답안과 녹음이 이미 저장되었습니다.")
+            transaction.set(ref, {"member_uids": team["member_uids"], "representative_uid": representative_uid,
+                                  "revision": revision, "answer": answer.strip()[:5000], "title": title[:200],
+                                  "audio_path": blobs[0].name, "audio_name": "모둠녹음" + PurePosixPath(filename).suffix.lower(),
+                                  "audio_type": content_type, "video": stored_video})
+
         try:
-            ref.create({"member_uids": team["member_uids"], "representative_uid": representative_uid,
-                        "answer": answer.strip()[:5000], "title": title[:200],
-                        "audio_path": blob.name, "audio_name": filename, "audio_type": content_type})
+            for index, (name, mime, contents) in enumerate(uploads):
+                blob = self.bucket.blob(self._storage_path(f"team-drafts/{ref.id}/{uuid.uuid4().hex}"))
+                blob.upload_from_string(contents, content_type=mime)
+                blobs.append(blob)
+                if index == 1:
+                    stored_video = {"path": blob.name, "name": "모둠영상" + PurePosixPath(name).suffix.lower(), "type": mime}
+            save(self.db.transaction())
         except Exception:
-            blob.delete()
+            for blob in blobs:
+                try:
+                    blob.delete()
+                except Exception:
+                    pass
             raise
 
     def submit_team_draft(self, identity, unit_name):
@@ -789,10 +898,13 @@ class FirebaseBackend:
         if not draft or draft["representative_uid"] != identity.uid:
             raise PermissionError("선택된 모둠대표만 교사에게 제출할 수 있습니다.")
         blob = self.bucket.blob(draft["audio_path"])
+        files = [(draft["audio_name"], draft["audio_type"], blob.download_as_bytes())]
+        if video := draft.get("video"):
+            files.append((video["name"], video["type"], self.bucket.blob(video["path"]).download_as_bytes()))
         return self.create_submission(identity, {
             "activity": "final_simulation", "unit_name": unit_name, "simulation_title": draft["title"],
             "submission_type": "팀", "reflection": draft["answer"],
-        }, [(draft["audio_name"], draft["audio_type"], blob.download_as_bytes())])
+        }, files)
 
     def upsert_user_profile(self, identity: AppIdentity, profile: Mapping[str, Any]) -> None:
         require_role(identity, "student", "teacher", owner_uid=identity.uid)
@@ -872,8 +984,16 @@ class FirebaseBackend:
             error = validate_upload(filename, supplied_type, len(data))
             if error:
                 raise ValueError(error)
+            if identity.uses_flower_alias:
+                extension = PurePosixPath(filename).suffix.lower()
+                filename = f"{identity.name}_첨부{len(verified_files) + 1}{extension}"
             verified_files.append((filename, content_type, data))
+        upload_bytes = sum(len(data) for _, _, data in verified_files)
+        if upload_bytes > MAX_SUBMISSION_BYTES:
+            raise ValueError("한 번에 제출하는 첨부파일의 합계는 15 MB 이하여야 합니다.")
         reflection = str(metadata.get("reflection", "")).strip()
+        if ACCESS_CODE.search(reflection) or ACCESS_CODE.search(str(metadata.get("unit_name") or "")):
+            raise ValueError("답안에 접속코드를 입력하지 마세요.")
         submission_type = str(metadata.get("submission_type", "개인"))
         team_members = ""
         team_name = ""
@@ -886,7 +1006,7 @@ class FirebaseBackend:
             team_members = ", ".join(team["aliases"])
         final_simulation = metadata.get("activity") == "final_simulation"
         if submission_type not in {"개인", "팀"} or (submission_type == "팀" and not team_members):
-            raise ValueError("팀 제출에는 팀원 학번과 이름이 필요합니다.")
+            raise ValueError("교사가 편성한 모둠 명단을 확인해 주세요.")
         if not reflection and not verified_files:
             raise ValueError("성찰 내용을 작성하거나 파일을 추가해 주세요.")
         if final_simulation and (
@@ -894,6 +1014,9 @@ class FirebaseBackend:
             or not any(mime.startswith("audio/") for _, mime, _ in verified_files)
         ):
             raise ValueError("최종 제출에는 모둠명, 팀 답안과 음성 파일이 필요합니다.")
+        if final_simulation and getattr(self, "_cohort_root", None) is not None:
+            if issue := team_answer_issue(reflection):
+                raise ValueError(issue)
         unit_name = str(metadata.get("unit_name", ""))[:200]
         shared_final = bool(team and final_simulation)
         individual_missions = metadata.get("activity") == "individual_missions"
@@ -903,7 +1026,7 @@ class FirebaseBackend:
             doc = self._team_final_document(identity, unit_name, team_key)
             submission_id = doc.id
             previous = doc.get().to_dict()
-            if previous:
+            if previous and not invalid_saved_team_answer(previous):
                 if identity.uid in previous.get("team_member_uids", []):
                     return submission_id
                 raise ValueError("이 모둠의 해당 단원 제출이 이미 있습니다. 교사에게 확인해 주세요.")
@@ -931,6 +1054,7 @@ class FirebaseBackend:
                     pass
 
         try:
+            self._reserve_upload_bytes(upload_bytes)
             for index, (filename, content_type, data) in enumerate(verified_files, start=1):
                 path = self._storage_path(
                     f"classes/{identity.class_id}/students/{identity.uid}/"
@@ -974,7 +1098,33 @@ class FirebaseBackend:
             payload.update(student_email=identity.email, student_number=identity.student_number)
         if team:
             payload["team_member_uids"] = team["member_uids"]
-        if shared_final or individual_missions:
+        if shared_final and getattr(self, "_cohort_root", None) is not None:
+            plan_ref = self._team_plan_document(identity, unit_name, team)
+            archive = doc.collection("previous_attempts").document(attempt_id)
+
+            @self._firestore.transactional
+            def finalize(transaction):
+                active = doc.get(transaction=transaction).to_dict()
+                plan = plan_ref.get(transaction=transaction).to_dict()
+                if active and not invalid_saved_team_answer(active):
+                    if identity.uid not in active.get("team_member_uids", []):
+                        raise ValueError("이미 제출된 모둠 기록이 있습니다.")
+                    return False
+                if plan and (plan.get("representative_uid") != identity.uid
+                             or plan.get("revision", 0) != draft.get("revision", 0)):
+                    raise ValueError("대표가 변경되었습니다. 새 상황의 답안을 제출해 주세요.")
+                if active:
+                    transaction.create(archive, active)
+                transaction.set(doc, payload)
+                return True
+
+            try:
+                if not finalize(self.db.transaction()):
+                    discard_uploads()
+            except ValueError:
+                discard_uploads()
+                raise
+        elif shared_final or individual_missions:
             from google.api_core.exceptions import AlreadyExists
 
             try:
@@ -1028,6 +1178,8 @@ class FirebaseBackend:
             saved = reference.get(transaction=transaction).to_dict()
             if not saved:
                 raise ValueError("평가할 제출물을 찾을 수 없습니다.")
+            if invalid_saved_team_answer(saved):
+                raise ValueError("모둠 답안을 다시 제출한 뒤 평가할 수 있습니다.")
             if saved.get("status") == "evaluated" and not is_lead:
                 raise PermissionError("확정된 평가는 대표교사만 수정할 수 있습니다.")
             total = score
@@ -1055,6 +1207,22 @@ class FirebaseBackend:
 
     def signed_download_url(self, identity: AppIdentity, storage_path: str) -> str:
         require_role(identity, "teacher")
+        return self._sign_submission_file(storage_path)
+
+    def submission_file_url(self, identity: AppIdentity, submission_id: str, index: int) -> str:
+        require_role(identity, "student", "teacher")
+        if not re.fullmatch(r"[0-9a-f]{32}", submission_id) or type(index) is not int or index < 0:
+            raise ValueError("첨부파일을 다시 선택해 주세요.")
+        record = self._collection("submissions").document(submission_id).get().to_dict()
+        if not record or (identity.role == "student" and identity.uid != record.get("student_uid")
+                          and identity.uid not in record.get("team_member_uids", [])):
+            raise AuthorizationError("내 제출 또는 소속 모둠의 첨부파일만 열 수 있습니다.")
+        files = record.get("files") or []
+        if index >= len(files):
+            raise ValueError("첨부파일을 찾을 수 없습니다.")
+        return self._sign_submission_file(files[index]["storage_path"])
+
+    def _sign_submission_file(self, storage_path: str) -> str:
         prefix = f"gs://{self.bucket.name}/"
         if not storage_path.startswith(prefix):
             raise ValueError("잘못된 Storage 경로입니다.")
@@ -1062,7 +1230,7 @@ class FirebaseBackend:
         if not path.startswith(self._storage_path("classes/")):
             raise ValueError("현재 수업의 제출 파일만 열 수 있습니다.")
         blob = self.bucket.blob(path)
-        return blob.generate_signed_url(expiration=timedelta(minutes=15), method="GET")
+        return blob.generate_signed_url(expiration=timedelta(minutes=10), method="GET")
 
 
 def get_backend(settings: FirebaseSettings | None = None) -> FirebaseBackend:

@@ -1,21 +1,25 @@
 """Authenticated teacher-only dashboard for Firebase classroom records."""
 
 import csv
+from colorsys import hls_to_rgb
 from datetime import datetime, timezone
 from inspect import Parameter, signature
 from io import BytesIO, StringIO
-from time import monotonic
+import hashlib
 
 import streamlit as st
+import altair as alt
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 from assessment_pdf import assessment_pdf
-from evaluation_rubrics import RUBRICS, SCORE_LEVELS, rubric_for_submission, status_label
+from evaluation_rubrics import FEEDBACK_TEMPLATES, RUBRICS, SCORE_LEVELS, rubric_for_submission, status_label
+from answer_quality import displayed_submission_answer, invalid_saved_team_answer, redact_access_codes
 from firebase_integration import (
     LEAD_TEACHER_EMAIL, PRODUCTION_GOOGLE_CLASSROOM, current_identity, get_backend, load_firebase_settings,
 )
 from quest_data import UNIT_CATALOG
+from submission_views import inject_attachment_styles, render_learning_record, render_original_file, submission_status
 from student_access import (
     MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
     record_uses_access_code, team_display_name,
@@ -71,6 +75,7 @@ if not settings.enabled or identity is None or identity.role != "teacher":
     st.stop()
 
 st.title("교사 평가 대시보드", anchor=False)
+inject_attachment_styles()
 is_lead_teacher = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
 if is_lead_teacher:
     st.badge("대표교사 · 최종 점수 확정 가능", color="green")
@@ -125,32 +130,26 @@ def evaluator_label(item):
 
 
 def render_attachment(item, index, file_info, *, in_dialog=False):
-    submission_id = item["submission_id"]
-    storage_path = str(file_info.get("storage_path", ""))
-    content_type = str(file_info.get("content_type", ""))
-    st.text(str(file_info.get("name", "첨부 파일")))
-    url_key = f"signed_preview_{submission_id}_{index}"
-    location = "rubric" if in_dialog else "list"
-    label = "제출 PDF 열기 · 15분" if content_type == "application/pdf" else "첨부파일 열기 · 15분"
-    if storage_path and st.button(label, key=f"signed_{location}_{submission_id}_{index}"):
-        try:
-            url = backend.signed_download_url(identity, storage_path)
-            st.session_state[url_key] = (url, monotonic() + 890)
-        except Exception as exc:
-            st.error(f"미리보기 링크 생성 실패: {type(exc).__name__}")
-    preview = st.session_state.get(url_key)
-    if preview and monotonic() < preview[1]:
-        url = preview[0]
-        if content_type.startswith("audio/"):
-            st.audio(url)
-        elif content_type.startswith("video/"):
-            st.video(url)
-        elif content_type.startswith("image/"):
-            st.image(url)
-        st.link_button("원본 PDF 열기" if content_type == "application/pdf" else "원본 파일 열기", url)
-    elif preview:
-        st.session_state.pop(url_key, None)
-        st.caption("열람 시간이 지났습니다. 첨부파일 열기 버튼을 다시 누르세요.")
+    render_original_file(backend, identity, item, index, file_info, "rubric" if in_dialog else "teacher")
+
+
+def feedback_examples(scores, feedback_key, disabled):
+    ordered = sorted(enumerate(FEEDBACK_TEMPLATES), key=lambda entry: (
+        scores[entry[1][0]] if scores.get(entry[1][0]) is not None else 100, entry[0],
+    ))
+    with st.expander("교사 피드백 예시 12개"):
+        st.caption("낮게 채점한 항목의 예시를 먼저 표시합니다. 대괄호를 학생 답안에서 발견한 실제 근거로 바꿔 주세요.")
+        for index, (_, label, message) in ordered:
+            with st.chat_message("teacher", avatar=":material/forum:"):
+                st.write(label)
+                st.text(message)
+                st.button("피드백에 추가", key=f"{feedback_key}_example_{index}", disabled=disabled,
+                          on_click=append_feedback_example, args=(feedback_key, message))
+
+
+def append_feedback_example(feedback_key, message):
+    current = st.session_state.get(feedback_key, "").strip()
+    st.session_state[feedback_key] = "\n\n".join(filter(None, (current, message)))[:5000]
 
 
 def close_rubric_dialog():
@@ -180,7 +179,7 @@ def show_rubric_dialog(item):
     if item.get("reflection") or item.get("files"):
         with st.expander("답안과 첨부파일 확인"):
             if item.get("reflection"):
-                st.text(item["reflection"])
+                st.text(displayed_submission_answer(item))
             for index, file_info in enumerate(item.get("files", [])):
                 render_attachment(item, index, file_info, in_dialog=True)
 
@@ -189,9 +188,10 @@ def show_rubric_dialog(item):
     levels = list(SCORE_LEVELS)
     st.caption("항목당 25점, 총 100점입니다. 제출물에서 확인한 근거에 맞는 수준을 각 항목에서 선택하세요.")
     scores = {}
-    locked = item.get("status") == "evaluated" and not is_lead_teacher
+    locked = invalid_saved_team_answer(item) or (item.get("status") == "evaluated" and not is_lead_teacher)
     if locked:
-        st.info("대표교사가 최종 점수를 확정했습니다.")
+        st.info("모둠 답안의 재제출을 기다리고 있습니다." if invalid_saved_team_answer(item)
+                else "대표교사가 최종 점수를 확정했습니다.")
     with st.container(key=f"rubric_form_{submission_id}"):
         for key, label, evidence in criteria:
             previous = saved.get(key)
@@ -201,7 +201,10 @@ def show_rubric_dialog(item):
                 placeholder="점수 수준 선택", format_func=lambda value: f"{value}점 · {SCORE_LEVELS[value]}",
                 key=f"rubric_points_{submission_id}_{key}", disabled=locked,
             )
-        feedback = st.text_area("교사 피드백", value=str(item.get("teacher_feedback") or ""), max_chars=5000)
+        feedback_key = f"rubric_feedback_{submission_id}"
+        st.session_state.setdefault(feedback_key, redact_access_codes(item.get("teacher_feedback")))
+        feedback_examples(scores, feedback_key, locked)
+        feedback = st.text_area("교사 피드백", key=feedback_key, max_chars=5000, disabled=locked)
         status = evaluation_status_selector(item, f"rubric_status_{submission_id}")
         st.metric("평가 총점", f"{sum(value or 0 for value in scores.values())} / 100")
         submit = st.button(
@@ -221,6 +224,7 @@ def show_rubric_dialog(item):
             st.error(f"루브릭 평가를 저장하지 못했습니다. ({type(exc).__name__})")
         else:
             st.session_state["hq_rubric_saved"] = submission_id
+            st.session_state.pop(feedback_key, None)
             close_rubric_dialog()
             st.rerun()
 
@@ -497,13 +501,22 @@ with st.expander("등록 학생과 개인 성장기록"):
         student_number = "" if code_mode else f"{record.get('student_number', '')} "
         label = f"{record.get('class_id', '')} · {student_number}{record.get('student_name', '')} · {record.get('hq_selected_unit', '')}"
         with st.expander(label):
+            uid = record.get("student_uid")
+            record_unit = record.get("hq_selected_unit", "")
+            report_key = hashlib.sha256(f"{uid}:{record_unit}".encode()).hexdigest()[:16]
+            profile = student_profiles.get(uid, {})
+            related = [item for item in submissions if
+                       item.get("unit_name") == record_unit and uid and
+                       (item.get("student_uid") == uid or uid in item.get("team_member_uids", []))]
+            render_learning_record(record, related, key=report_key, teacher=True,
+                                   private_labels=(profile.get("roster_name"), profile.get("student_number")))
             answers = record.get("hq_submissions") or {}
             for mission_id, result in answers.items():
                 st.caption(record.get("mission_titles", {}).get(mission_id, mission_id))
-                st.text(result.get("rationale", ""))
+                st.text(redact_access_codes(result.get("rationale", "")))
                 st.caption("통과" if result.get("is_correct") else "재도전")
                 if reflection := (record.get("hq_reflections") or {}).get(mission_id):
-                    st.text(reflection)
+                    st.text(redact_access_codes(reflection))
             if not answers:
                 st.caption("저장된 단계별 서술이 아직 없습니다.")
             if record.get("ragpbl_review"):
@@ -514,18 +527,19 @@ with st.expander("등록 학생과 개인 성장기록"):
                 ):
                     if answer := record.get(f"ragpbl_{field}"):
                         st.caption(title)
-                        st.text(answer)
+                        st.text(redact_access_codes(answer))
 
 filtered = []
 for item in submissions:
     if not matches_student(item, "student_name"):
         continue
-    if selected_status != "전체" and item.get("status") != selected_status:
+    actual_status = "revision_requested" if invalid_saved_team_answer(item) else item.get("status")
+    if selected_status != "전체" and actual_status != selected_status:
         continue
     filtered.append(item)
 
 st.subheader(f"제출 자료 {len(filtered)}건", anchor=False)
-finals = [item for item in filtered if item.get("activity") == "final_simulation"]
+finals = [item for item in filtered if item.get("activity") == "final_simulation" and not invalid_saved_team_answer(item)]
 voice_count = sum(
     any(str(file.get("content_type", "")).startswith("audio/") for file in item.get("files", []))
     for item in finals
@@ -535,19 +549,35 @@ st.subheader("평가 총점 그래프")
 scores_for_chart = [
     {"제출물": f"{item.get('class_id', '')} · {item.get('team_name') or item.get('student_name', '')} · "
                f"{item.get('unit_name', '')} · {item['submission_id'][:8]}",
+     "학생·모둠": f"{item.get('class_id', '')} · {item.get('team_name') or item.get('student_name', '')}",
      "총점": item["rubric_score"], "점수 상태": "최종 반영" if item.get("status") == "evaluated" else "검토 점수"}
-    for item in filtered if item.get("rubric_score") is not None
+    for item in filtered if item.get("rubric_score") is not None and not invalid_saved_team_answer(item)
 ]
 if scores_for_chart:
-    st.bar_chart(scores_for_chart, x="제출물", y="총점", color="점수 상태", horizontal=True)
+    people = sorted({row["학생·모둠"] for row in scores_for_chart})
+    colors = []
+    for name in people:
+        hue = int(hashlib.sha256(name.encode()).hexdigest()[:6], 16) / 16 ** 6
+        rgb = hls_to_rgb(hue, 0.41, 0.65)
+        colors.append("#" + "".join(f"{round(value * 255):02x}" for value in rgb))
+    chart = alt.Chart(alt.Data(values=scores_for_chart)).mark_bar().encode(
+        x=alt.X("총점:Q", scale=alt.Scale(domain=[0, 100])),
+        y=alt.Y("제출물:N", title=None),
+        color=alt.Color("학생·모둠:N", scale=alt.Scale(domain=people, range=colors), legend=None),
+        opacity=alt.Opacity("점수 상태:N", scale=alt.Scale(domain=["검토 점수", "최종 반영"], range=[0.53, 1])),
+        tooltip=["학생·모둠:N", "총점:Q", "점수 상태:N"],
+    )
+    st.altair_chart(chart, width="stretch")
 else:
     st.caption("항목별 채점을 저장하면 총점이 여기에 표시됩니다.")
 
-st.caption("첨부파일 열기 버튼은 교사가 평가할 때 쓰는 15분짜리 접근 주소를 발급합니다. 주소를 공유하면 만료 전까지 받은 사람이 파일에 접근할 수 있으므로 전달하지 마세요.")
+st.caption("원본 첨부파일에는 10분 동안 열 수 있는 주소가 발급됩니다. 주소를 공유하지 마세요.")
 for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "")), reverse=True):
     submission_id = str(item.get("submission_id", ""))
+    invalid_answer = invalid_saved_team_answer(item)
     if item.get("activity") == "final_simulation":
-        label = f"{item.get('team_name') or '모둠'} 모둠 최종 제출 · 제출자 {item.get('student_name', '')}"
+        kind = "모둠 답안 미작성" if invalid_answer else "모둠 최종 제출"
+        label = f"{item.get('team_name') or '모둠'} · {kind} · 제출자 {item.get('student_name', '')}"
     elif item.get("submission_type") == "팀":
         label = f"{item.get('team_name') or '모둠'} 팀 자료 · 제출자 {item.get('student_name', '')}"
     else:
@@ -558,19 +588,22 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
         if item.get("activity") == "individual_missions":
             st.badge("기초·중급·심화 개인 미션 기록", color="blue")
         if item.get("activity") == "final_simulation":
-            st.badge("모의상황실습 최종 제출", color="green")
+            st.badge("미작성 · 보완 필요" if invalid_answer else "모의상황실습 최종 제출",
+                     color="orange" if invalid_answer else "green")
+            if invalid_answer:
+                st.warning("유효한 모둠 답안이 없습니다. 모둠대표가 답안과 음성을 다시 제출하면 평가할 수 있습니다.")
             st.text(item.get("simulation_title", ""))
             if st.toggle("모둠 답안과 평가 PDF 보기", key=f"team_pdf_{submission_id}"):
-                score = item.get("rubric_score")
+                score = None if invalid_answer else item.get("rubric_score")
                 rubric_id = rubric_for_submission(item)
-                details = (item.get("rubric_details") or {}).get("scores", {})
+                details = {} if invalid_answer else (item.get("rubric_details") or {}).get("scores", {})
                 pdf = assessment_pdf("모둠 최종 답안과 교사 평가", [
                     ("학급과 모둠", f"{item.get('class_id', '')} · {item.get('team_name', '')}"),
                     ("모둠원", item.get("team_members")),
                     ("대표 제출자", item.get("student_name")),
                     ("단원과 상황", f"{item.get('unit_name', '')} · {item.get('simulation_title', '')}"),
-                    ("모둠 최종 답안", item.get("reflection")),
-                    ("평가 상태", status_label(item.get("status", "submitted"))),
+                    ("모둠 최종 답안", displayed_submission_answer(item)),
+                    ("평가 상태", submission_status(item, status_label(item.get("status", "submitted")))),
                     ("평가 총점", f"{score}/100" if score is not None else "채점 전"),
                     ("항목별 점수", " · ".join(f"{name} {details[key]}/25" for key, name, _ in RUBRICS[rubric_id][1] if key in details)),
                     ("교사 피드백", item.get("teacher_feedback")),
@@ -580,16 +613,18 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
                                    "application/pdf", key=f"download_team_pdf_{submission_id}", on_click="ignore")
         if item.get("team_members"):
             st.text(f"{item.get('team_name') or '모둠'} · {item['team_members']}")
-        st.text(item.get("reflection") or "성찰 내용 없음")
+        st.text(displayed_submission_answer(item) or "성찰 내용 없음")
         st.caption(
             f"제출 유형: {item.get('submission_type', '개인')} · "
-            f"상태: {status_label(item.get('status', 'submitted'))} · 제출번호 {submission_id[:8]}"
+            f"상태: {submission_status(item, status_label(item.get('status', 'submitted')))} · 제출번호 {submission_id[:8]}"
         )
         if evaluator := evaluator_label(item):
             st.caption(f"마지막 평가 교사: {evaluator}")
         for index, file_info in enumerate(item.get("files", [])):
             render_attachment(item, index, file_info)
 
+        if invalid_answer:
+            continue
         st.button(
             "루브릭 기준 열기 · 항목별 채점", key=f"rubric_{submission_id}", type="primary",
             on_click=lambda selected=submission_id: st.session_state.update(hq_active_rubric=selected),
@@ -606,7 +641,7 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
                               help="항목별 채점을 저장한 뒤에는 루브릭 팝업에서 점수를 수정합니다.")
             feedback = st.text_area(
                 "교사 피드백",
-                value=str(item.get("teacher_feedback", "")),
+                value=redact_access_codes(item.get("teacher_feedback")),
                 max_chars=5000,
                 key=f"manual_feedback_{submission_id}",
             )

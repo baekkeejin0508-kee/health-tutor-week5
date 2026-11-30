@@ -14,6 +14,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from assessment_pdf import assessment_pdf
+from answer_quality import ACCESS_CODE, ORIGINAL_WORK_WARNING, copied_example, redact_access_codes, team_answer_issue
 from quest_data import UNIT_CATALOG
 from firebase_integration import (
     SIMULATION_ANSWER_KEYS,
@@ -147,7 +148,7 @@ def show_team_draft(backend, identity, unit_name, members, draft) -> None:
     st.info(f"모둠대표 {members[representative]} 학생이 답안과 녹음을 교사에게 제출해 주세요.",
             title="5-4단계 · 대표 제출")
     with st.expander("확정된 모둠 답안 보기"):
-        st.text(draft["answer"])
+        st.text(redact_access_codes(draft["answer"]))
     if identity.uid != representative:
         st.button("대표 제출 상태 새로고침", width="stretch")
         return
@@ -354,6 +355,7 @@ backend = None
 representative = None
 shared_scenario = None
 members = {}
+plan_revision = 0
 if identity:
     try:
         backend = get_backend()
@@ -375,7 +377,7 @@ if identity:
         try:
             scenario_data = get_current_scenario_data()
             submissions = st.session_state["hq_submissions"]
-            fields = [("학급과 학생", f"{identity.class_id} · {identity.name}"), ("단원", unit_name)]
+            fields = [("학급과 꽃별명", f"{identity.class_id} · {identity.name}"), ("단원", unit_name)]
             for label, mission in zip(("기초", "중급", "심화"), scenario_data["missions"]):
                 answer = submissions[mission["id"]]
                 choice = mission["options"][answer["selected_idx"]]
@@ -388,9 +390,6 @@ if identity:
             st.warning("개인 미션 PDF를 교사 제출함에 저장하지 못했습니다. 다시 시도할 수 있습니다.")
             st.button("개인 PDF 다시 제출", key="ragpbl_retry_individual")
 
-    if receipt := st.session_state.get("hq_final_submission_id"):
-        show_final_receipt(receipt)
-        st.stop()
     if not assigned_team:
         st.info("선생님이 모둠을 편성하면 대표를 정하고 실습을 시작할 수 있습니다.")
         st.button("모둠 편성 확인", width="stretch")
@@ -398,10 +397,10 @@ if identity:
     members = dict(zip(assigned_team["member_uids"], assigned_team["aliases"], strict=True))
     try:
         plan = backend.get_team_simulation_plan(identity, unit_name)
+        receipt = backend.get_team_final_receipt(
+            identity, unit_name[:200], assigned_team.get("team_key", assigned_team["name"]),
+        )
         if not plan:
-            receipt = backend.get_team_final_receipt(
-                identity, unit_name[:200], assigned_team.get("team_key", assigned_team["name"]),
-            )
             previous_draft = None if receipt else backend.get_team_draft(identity, unit_name)
         if plan.get("scenario"):
             shared_scenario = ScenarioCandidate.model_validate(plan["scenario"])
@@ -409,10 +408,10 @@ if identity:
         st.error("모둠 실습 기록을 불러오지 못했습니다. 다시 시도해 주세요.")
         st.button("모둠 기록 다시 불러오기")
         st.stop()
+    if receipt:
+        show_final_receipt(receipt)
+        st.stop()
     if not plan:
-        if receipt:
-            show_final_receipt(receipt)
-            st.stop()
         if previous_draft:
             show_team_draft(backend, identity, unit_name, members, previous_draft)
             st.stop()
@@ -437,6 +436,36 @@ if identity:
         st.stop()
     representative = plan["representative_uid"]
     st.caption(f"모둠대표 · {members[representative]}")
+    plan_revision = plan.get("revision", 0)
+    with st.expander("모둠대표 수정"):
+        st.caption("새 대표가 질문을 다시 작성하고 상황을 다시 고릅니다. 이전 모둠 답안 초안은 새 실습에 반영되지 않습니다.")
+        replacement = st.selectbox("새 모둠대표", [uid for uid in members if uid != representative],
+                                   index=None, format_func=members.__getitem__, key=f"ragpbl_replacement_{plan_revision}")
+        if st.button("대표 변경하고 모둠 상황 다시 정하기", disabled=replacement is None, type="primary", width="stretch"):
+            try:
+                backend.change_team_representative(identity, unit_name, replacement, revision=plan_revision)
+            except ValueError as exc:
+                st.warning(str(exc))
+            except Exception:
+                st.error("모둠대표를 변경하지 못했습니다. 다시 시도해 주세요.")
+            else:
+                st.rerun()
+    if st.session_state.get("ragpbl_plan_revision", 0) != plan_revision:
+        if identity.uid == representative:
+            reset_learning()
+            st.session_state.ragpbl_last_unit = unit_name
+        else:
+            st.session_state.ragpbl_selected_id = None
+            st.session_state.ragpbl_review = None
+            st.session_state.ragpbl_saved_answer = {}
+            st.session_state.pop("ragpbl_visible_stage", None)
+            for key in SIMULATION_ANSWER_KEYS:
+                st.session_state.pop(key, None)
+        st.session_state["ragpbl_plan_revision"] = plan_revision
+        persist_learning_now()
+    if plan_revision and not shared_scenario:
+        st.info("새 모둠대표가 질문을 작성하고 실습 상황을 다시 선택합니다.")
+        st.button("변경된 모둠 실습 상황 확인", width="stretch")
     if shared_scenario:
         st.success(f"우리 모둠의 실습 상황 · {shared_scenario.title}")
 
@@ -533,6 +562,12 @@ if not discovery:
             st.error("서로 다른 질문을 두 개 이상 작성해 주세요.")
         elif len({item.casefold() for item in questions}) != len(questions):
             st.error("같은 질문을 반복하지 말고 서로 다른 궁금증을 작성해 주세요.")
+        elif any(copied_example(question, [*samples, "장갑을 벗은 뒤에도 손 위생이 필요한 이유는 무엇일까?",
+                                                        "환자 상황에서 어떤 단서를 먼저 확인해야 할까?"])
+                 for question in questions):
+            st.warning(ORIGINAL_WORK_WARNING)
+        elif ACCESS_CODE.search(" ".join([*questions, prior_knowledge])):
+            st.warning("질문과 배경지식에 접속코드를 입력하지 마세요.")
         elif len(prior_knowledge.strip()) < 20:
             st.error("현재 알고 있는 내용을 자신의 말로 20자 이상 작성해 주세요.")
         else:
@@ -617,7 +652,8 @@ elif discovery and visible in (None, 2):
             ):
                 if identity:
                     try:
-                        backend.choose_team_simulation_scenario(identity, unit_name, item.model_dump(mode="json"))
+                        revision_kwargs = {"revision": plan_revision} if plan_revision else {}
+                        backend.choose_team_simulation_scenario(identity, unit_name, item.model_dump(mode="json"), **revision_kwargs)
                     except (ValueError, PermissionError) as exc:
                         st.warning(str(exc))
                     except Exception:
@@ -699,9 +735,23 @@ if scenario and visible in (None, 3):
         guard = guard_student_text(" ".join(answer_parts))
         if short_sections:
             st.error("자신의 생각이 드러나도록 모든 항목을 20자 이상 작성해 주세요. 보완할 항목: " + ", ".join(map(str, short_sections)))
+        elif any(copied_example(part, [scenario.pbl_task, scenario.hospital_situation,
+                                      scenario.evidence_summary, *scenario.clinical_clues]) for part in answer_parts):
+            st.warning(ORIGINAL_WORK_WARNING)
+        elif ACCESS_CODE.search(" ".join(answer_parts)):
+            st.warning("개인 답안에 접속코드를 입력하지 마세요.")
         elif not guard.safe:
             st.error(guard.message)
         else:
+            if identity:
+                try:
+                    backend.check_original_work(identity, f"simulation:{unit_name}", answer_parts)
+                except ValueError as exc:
+                    st.warning(str(exc))
+                    st.stop()
+                except Exception:
+                    st.error("서술을 확인하지 못했습니다. 다시 시도해 주세요.")
+                    st.stop()
             result = None
             if status["configured"]:
                 with st.spinner("수업 자료를 다시 검색해 답안의 개념·추론·근거·성찰을 확인하고 있습니다..."):
@@ -835,7 +885,7 @@ if identity and visible == 5 and review and scenario:
         show_team_draft(backend, identity, unit_name, members, draft)
         st.stop()
 
-    flow_key = f"ragpbl_team_flow:{unit_name}:{scenario.id}"
+    flow_key = f"ragpbl_team_flow:{unit_name}:{plan_revision}:{scenario.id}"
     flow = st.session_state.setdefault(flow_key, {})
     if not flow.get("answer"):
         st.info("각자의 판단과 근거를 돌아가며 설명하세요. 의견이 다른 점을 비교하고, 합의한 행동 순서와 그 이유를 한 답안에 적으세요.",
@@ -846,8 +896,10 @@ if identity and visible == 5 and review and scenario:
                 next_step = st.form_submit_button("공동 답안 저장하고 녹음으로 이동", type="primary", width="stretch")
         if next_step:
             guard = guard_student_text(answer)
-            if len(answer.strip()) < 20:
-                st.warning("합의한 해결안과 근거를 20자 이상 작성해 주세요.")
+            if issue := team_answer_issue(answer):
+                st.warning(issue)
+            elif copied_example(answer, [scenario.pbl_task, scenario.evidence_summary, scenario.hospital_situation]):
+                st.warning(ORIGINAL_WORK_WARNING)
             elif not guard.safe:
                 st.warning(guard.message)
             else:
@@ -870,11 +922,17 @@ if identity and visible == 5 and review and scenario:
         st.info(f"녹음을 확인하고 저장하면 처음에 정한 대표 {members[representative]} 학생이 교사에게 제출할 수 있습니다.",
                 title="5-3단계 · 답안과 녹음 확인")
         st.audio(flow["audio"][2], format=flow["audio"][1] or "audio/wav")
+        video = st.file_uploader("선택 · 모둠 영상 (MP4 또는 WebM, 최대 10 MB)", type=["mp4", "webm"],
+                                 key=f"ragpbl_team_video_{plan_revision}")
+        privacy_confirmed = st.checkbox("녹음·영상에는 꽃별명만 사용했으며 학번, 실명, 접속코드가 없습니다.")
         with st.container(key="ragpbl_next"):
-            confirm = st.button("답안과 녹음 저장", type="primary", width="stretch")
+            confirm = st.button("답안과 녹음 저장", type="primary", width="stretch", disabled=not privacy_confirmed)
         if confirm:
             try:
-                backend.save_team_draft(identity, unit_name, flow["answer"], flow["audio"], representative)
+                revision_kwargs = {"revision": plan_revision} if plan_revision else {}
+                if video:
+                    revision_kwargs["video"] = (video.name, video.type or "", video.getvalue())
+                backend.save_team_draft(identity, unit_name, flow["answer"], flow["audio"], representative, **revision_kwargs)
                 st.session_state.pop(flow_key, None)
                 st.rerun()
             except ValueError as exc:
