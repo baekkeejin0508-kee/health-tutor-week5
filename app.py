@@ -59,7 +59,7 @@ NAV_SHORT_LABELS = {
     NAV_OPTIONS[2]: "3. 팀 협력과 교사 피드백",
 }
 
-TOP_NAV_LABELS = ["단원 질문", "단계별 실습", "협력·피드백"]
+TOP_NAV_LABELS = ["단원 질문", "단계별 실습", "협력·피드백  \n인쇄/PDF"]
 
 current_nav = st.session_state.get("hq_nav_view", NAV_OPTIONS[0])
 if current_nav not in NAV_OPTIONS:
@@ -238,7 +238,7 @@ with st.container(key="top_nav_palette"):
     for idx, label in enumerate(NAV_OPTIONS):
         btn_kind = "primary" if st.session_state["hq_nav_view"] == label else "secondary"
         with top_cols[idx]:
-            if st.button(TOP_NAV_LABELS[idx], key=f"top_nav_{idx}", type=btn_kind, use_container_width=True):
+            if st.button(TOP_NAV_LABELS[idx], key=f"top_nav_{idx}", type=btn_kind, width="stretch"):
                 st.session_state["hq_nav_view"] = label
                 st.session_state["hq_pending_sound"] = "chime"
                 st.rerun()
