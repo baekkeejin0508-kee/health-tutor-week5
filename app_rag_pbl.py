@@ -768,7 +768,7 @@ if review and scenario and discovery and visible in (None, 4):
         st.warning(review.teacher_review_reason, title="교사 확인 필요", icon=":material/supervisor_account:")
 
     if identity:
-        learner_code = identity.name if identity.uses_access_code else identity.student_number
+        learner_code = identity.name if identity.uses_flower_alias else identity.student_number
         group_name = "확인 불가" if team_lookup_failed else ""
         if assigned_team:
             group_name = assigned_team["name"]
@@ -798,7 +798,7 @@ if review and scenario and discovery and visible in (None, 4):
             discovery,
             scenario,
             review,
-            alias_only=bool(identity and identity.uses_access_code),
+            alias_only=bool(identity and identity.uses_flower_alias),
         )
         st.download_button(
             "내 RAG PBL 학습기록 Excel 받기",

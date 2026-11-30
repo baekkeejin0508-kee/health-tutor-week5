@@ -1,10 +1,11 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from streamlit.testing.v1 import AppTest
 
-from firebase_integration import AppIdentity, PRODUCTION_CLASSROOM
+from firebase_integration import AppIdentity, PRODUCTION_CLASSROOM, PRODUCTION_GOOGLE_CLASSROOM
 from quest_data import UNIT_CATALOG
 from rag_pbl_single_agent import DiscoveryResult, PBLReview
 from student_access import code_digest, generate_access_code
@@ -137,6 +138,39 @@ class IntegratedAppTest(unittest.TestCase):
                 rubric_scores={"concept": 25, "safety": 25, "collaboration": 25, "communication": 25},
             )
             self.assertEqual(len(at.get("vega_lite_chart")), 1)
+
+    def test_google_app_registers_with_google_and_enters_with_a_flower_alias(self):
+        backend = Mock()
+        profile = {}
+        backend.get_user_profile.return_value = profile
+        backend.get_learning_snapshot.return_value = {}
+        backend.register_google_student.side_effect = lambda identity: profile.update(
+            class_id=identity.class_id, student_number=identity.student_number,
+            flower_alias="수국", display_name="수국", roster_name=identity.name,
+        )
+        claims = {"email": "student@example.test", "sub": "google-student",
+                  "name": "학생 이름", "email_verified": "true"}
+        at = AppTest.from_file("app_firebase_google.py", default_timeout=30)
+        at.secrets["firebase"] = {"enabled": True}
+        at.secrets["authz"] = {"student_login_mode": "access_code"}
+        with (
+            patch("firebase_integration.get_backend", return_value=backend),
+            patch("streamlit.user", SimpleNamespace(is_logged_in=True)),
+            patch("firebase_integration._user_value", side_effect=lambda key, default="": claims.get(key, default)),
+        ):
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertEqual(at.session_state["hq_classroom_cohort"], PRODUCTION_GOOGLE_CLASSROOM)
+            next(item for item in at.selectbox if item.label == "학급").select("2반")
+            next(item for item in at.text_input if item.label == "학번").set_value("2102")
+            next(button for button in at.button if button.label == "학생 정보 저장").click().run()
+            self.assertFalse(at.exception)
+            backend.register_google_student.assert_called_once()
+            identity = at.session_state["hq_identity"]
+            self.assertEqual((identity["name"], identity["class_id"], identity["login_method"]), ("수국", "2반", "google"))
+            self.assertEqual((identity["email"], identity["student_number"]), ("", ""))
+            self.assertTrue(any("수국" in caption.value for caption in at.sidebar.caption))
+            backend.find_student_access.assert_not_called()
 
     def test_teacher_dashboard_opens_and_saves_team_members(self):
         identity = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")

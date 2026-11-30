@@ -59,7 +59,10 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
             st.sidebar.caption(identity.name)
             st.sidebar.button("접속코드 로그아웃", on_click=sign_out_student_code, key="hq_logout_global")
         else:
-            st.sidebar.caption(f"{identity.name} · {'교사' if identity.role == 'teacher' else '학생'} · {identity.email}")
+            if identity.uses_flower_alias:
+                st.sidebar.caption(f"{identity.class_id} · {identity.name}")
+            else:
+                st.sidebar.caption(f"{identity.name} · {'교사' if identity.role == 'teacher' else '학생'} · {identity.email}")
             st.sidebar.button("Google 계정 전환 / 로그아웃", on_click=st.logout, key="hq_logout_global")
         if identity.role == "student":
             restore_learning_unit(firebase_settings, identity)

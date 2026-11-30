@@ -103,7 +103,7 @@ if focused_receipt:
     st.stop()
 
 st.title("수행평가 자료 제출", anchor=False)
-st.caption(identity.name if identity.uses_access_code else f"{identity.class_id} · {identity.student_number} {identity.name}")
+st.caption(identity.name if identity.uses_flower_alias else f"{identity.class_id} · {identity.student_number} {identity.name}")
 st.info("기존 Excel 학습지와 개별 파일은 이 화면에서 제출하세요. 모둠 최종 수행평가는 모의상황실습 마지막 화면에서 제출합니다.")
 st.info("실제 환자의 얼굴·이름·연락처·진료정보가 포함된 파일은 제출하지 마세요.", icon=":material/privacy_tip:")
 st.download_button(
@@ -114,7 +114,7 @@ st.download_button(
 )
 st.caption("다운로드한 샘플을 아래 첨부란에 직접 올려야 교사 제출함에 등록됩니다.")
 assigned_team = None
-if identity.uses_access_code:
+if identity.uses_flower_alias:
     st.caption("새 학습지는 아래 별명 양식으로 시작하세요.")
 try:
     assigned_team = get_backend(settings).get_student_team(identity)
@@ -125,7 +125,7 @@ if assigned_team:
     st.caption("개인 모의상황실습을 마친 모둠원 한 명이 최종 화면에서 공동 답안과 음성을 제출합니다. 제출 기록과 교사 평가는 모둠원 모두가 여기서 확인할 수 있습니다.")
 else:
     st.caption("교사가 모둠을 편성하면 여기에 모둠 이름과 모둠원이 표시됩니다. 개인 자료는 지금 제출할 수 있습니다.")
-if identity.uses_access_code:
+if identity.uses_flower_alias:
     st.download_button(
         "개인·모둠 별명 학습지 Excel 받기",
         alias_worksheet(identity.name, assigned_team["name"] if assigned_team else ""),

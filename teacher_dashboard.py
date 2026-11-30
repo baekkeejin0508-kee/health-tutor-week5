@@ -12,7 +12,9 @@ from openpyxl.styles import Font, PatternFill
 
 from assessment_pdf import assessment_pdf
 from evaluation_rubrics import RUBRICS, SCORE_LEVELS, rubric_for_submission, status_label
-from firebase_integration import LEAD_TEACHER_EMAIL, current_identity, get_backend, load_firebase_settings
+from firebase_integration import (
+    LEAD_TEACHER_EMAIL, PRODUCTION_GOOGLE_CLASSROOM, current_identity, get_backend, load_firebase_settings,
+)
 from quest_data import UNIT_CATALOG
 from student_access import (
     MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
@@ -224,6 +226,7 @@ def show_rubric_dialog(item):
 
 
 code_mode = settings.student_login_mode == "access_code"
+alias_mode = code_mode or settings.classroom_cohort == PRODUCTION_GOOGLE_CLASSROOM
 students = [item for item in data["users"] if item.get("role") == "student"
             and record_uses_access_code(item) == code_mode]
 current_names = {item["uid"]: item["display_name"] for item in students
@@ -392,7 +395,7 @@ with st.expander("모둠 편성 관리"):
                           if row["class_id"] == team_class and row.get("alias") and row["uid"] in logged_in
                           and row["expires_at"] > datetime.now(timezone.utc)}
     else:
-        class_students = {row["uid"]: f"{row['student_number']} {row['display_name']}" for row in students
+        class_students = {row["uid"]: row["display_name"] if alias_mode else f"{row['student_number']} {row['display_name']}" for row in students
                           if row.get("class_id") == team_class and row.get("uid")
                           and row.get("student_number") and row.get("display_name")}
     try:
@@ -426,7 +429,7 @@ with st.expander("모둠 편성 관리"):
             current = teams.get(team_name, {}).get("member_uids", [])
             with st.form(f"save_team_{team_class}_{team_name}"):
                 selected = st.multiselect(
-                    "모둠원 꽃 별명" if code_mode else "모둠원 학번·이름", eligible,
+                    "모둠원 꽃 별명" if alias_mode else "모둠원 학번·이름", eligible,
                     default=[uid for uid in current if uid in eligible],
                     format_func=class_students.__getitem__, max_selections=6,
                 )
@@ -457,12 +460,16 @@ selected_status = filter_cols[1].selectbox(
     "상태", ["전체", "submitted", *REVIEW_STATUSES], format_func=status_label,
 )
 search_name = filter_cols[2].text_input(
+    "꽃 별명 또는 학생 이름·학번 검색" if alias_mode and not code_mode else
     "꽃 별명 검색" if code_mode else "학생 이름·학번 검색"
 )
 
 def matches_student(item, name_field):
+    uid = item.get("student_uid") or item.get("uid")
+    profile = student_profiles.get(uid, {})
     identity_text = (
         f"{item.get(name_field, '')} {'' if code_mode else item.get('student_number', '')} "
+        f"{profile.get('roster_name', '')} {profile.get('student_number', '')} "
         f"{item.get('team_name', '')} {item.get('team_members', '')}"
     )
     return (
@@ -471,13 +478,15 @@ def matches_student(item, name_field):
     )
 
 
+student_profiles = {student["uid"]: student for student in students if student.get("uid")}
 with st.expander("등록 학생과 개인 성장기록"):
     filtered_students = [student for student in students if matches_student(student, "display_name")]
     if filtered_students:
         st.dataframe([
             {"학급": s.get("class_id"),
              **({} if code_mode else {"학번": s.get("student_number")}),
-             ("별명" if code_mode else "이름"): s.get("display_name"),
+             **({"등록 이름": s.get("roster_name")} if alias_mode and not code_mode else {}),
+             ("꽃 별명" if alias_mode else "이름"): s.get("display_name"),
              "학습 단원 수": sum(record.get("student_uid") == s.get("uid") for record in sessions)}
             for s in filtered_students
         ], hide_index=True)

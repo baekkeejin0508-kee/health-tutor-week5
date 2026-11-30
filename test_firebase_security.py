@@ -11,6 +11,7 @@ from firebase_integration import (
     FirebaseSettings,
     LEAD_TEACHER_EMAIL,
     PRODUCTION_CLASSROOM,
+    PRODUCTION_GOOGLE_CLASSROOM,
     resolve_role,
     require_role,
     safe_storage_name,
@@ -64,6 +65,29 @@ class FirebaseAuthorizationTest(unittest.TestCase):
             self.teacher, f"gs://bucket/classroom_cohorts/{PRODUCTION_CLASSROOM}/classes/1반/new.pdf",
         )
         backend.bucket.blob.assert_called_once_with(f"classroom_cohorts/{PRODUCTION_CLASSROOM}/classes/1반/new.pdf")
+
+    def test_google_registration_assigns_a_persistent_flower_alias_in_its_classroom(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.settings = FirebaseSettings(student_login_mode="google", classroom_cohort=PRODUCTION_GOOGLE_CLASSROOM)
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback, SERVER_TIMESTAMP="now")
+        backend.db = Mock()
+        profile = backend.db.collection.return_value.document.return_value
+        profile.get.return_value.to_dict.return_value = None
+        alias_ref = Mock()
+        backend._available_alias_refs = Mock(return_value=[("수국", alias_ref)])
+        identity = AppIdentity("google-student", "student@example.test", "학생 이름", "student", "2반", "2102")
+        backend.register_google_student(identity)
+        transaction = backend.db.transaction.return_value
+        transaction.create.assert_called_once_with(alias_ref, {
+            "class_id": "2반", "alias": "수국", "uid": identity.uid,
+        })
+        profile_data = transaction.set.call_args.args[1]
+        self.assertEqual(profile_data["display_name"], "수국")
+        self.assertEqual(profile_data["roster_name"], "학생 이름")
+        self.assertNotIn("email", profile_data)
+        profile.get.return_value.to_dict.return_value = profile_data
+        backend.register_google_student(identity)
+        self.assertEqual(transaction.create.call_count, 1)
 
     def test_student_cannot_access_teacher_operation(self):
         with self.assertRaises(AuthorizationError):

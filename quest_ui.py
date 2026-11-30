@@ -26,7 +26,7 @@ from quest_engine import (
     submit_team_collaboration_and_get_feedback,
     simulation_ready,
 )
-from student_access import record_uses_access_code
+from student_access import record_uses_flower_alias
 
 
 def _md_html(raw_html: str):
@@ -958,7 +958,7 @@ def render_unit_inquiry_and_scenario_selection():
 
     id_col, save_col = st.columns([2.2, 1])
     with id_col:
-        access_student = record_uses_access_code(st.session_state.get("hq_identity") or {})
+        access_student = record_uses_flower_alias(st.session_state.get("hq_identity") or {})
         st.text_input(
             "나의 꽃 별명" if access_student else "학번 및 이름 (개인 평가 기록용)",
             key="hq_student_label",
@@ -1395,7 +1395,7 @@ def _build_printable_activity_sheet_html(*, team_alias: str = "") -> str:
     completed, total, pct = get_scenario_progress(scenario)
     xp = st.session_state.get("hq_xp", 0)
     student_name = st.session_state.get("hq_student_label", "")
-    alias_only = record_uses_access_code(st.session_state.get("hq_identity") or {})
+    alias_only = record_uses_flower_alias(st.session_state.get("hq_identity") or {})
     learner_label = "개인 별명" if alias_only else "학번 / 이름"
     team_label = "모둠 별명" if alias_only else "모둠명"
     group_name = (team_alias or "미편성") if alias_only else st.session_state.get("hq_group_label", "")
@@ -1523,7 +1523,7 @@ def render_collaboration_and_growth():
             st.switch_page("student_submission.py")
         team_alias = ""
         identity = current_identity()
-        if identity and identity.uses_access_code:
+        if identity and identity.uses_flower_alias:
             try:
                 team = get_backend().get_student_team(identity)
                 team_alias = team["name"] if team else ""

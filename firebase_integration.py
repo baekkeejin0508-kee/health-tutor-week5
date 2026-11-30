@@ -40,6 +40,7 @@ from student_access import (
 
 DEFAULT_CLASSES = ("1반", "2반", "3반", "4반", "5반")
 PRODUCTION_CLASSROOM = "classroom-20261130"
+PRODUCTION_GOOGLE_CLASSROOM = "classroom-google-20261130"
 LEAD_TEACHER_EMAIL = "baekkeejin0508@gmail.com"
 _firebase_app_init_lock = Lock()
 ALLOWED_UPLOAD_TYPES = {
@@ -106,10 +107,15 @@ class AppIdentity:
     student_number: str = ""
     access_number: str = ""
     login_method: str = "google"
+    flower_alias_only: bool = False
 
     @property
     def uses_access_code(self) -> bool:
         return self.login_method == "access_code" or bool(self.access_number)
+
+    @property
+    def uses_flower_alias(self) -> bool:
+        return self.uses_access_code or self.flower_alias_only
 
     def as_dict(self) -> dict[str, str]:
         fields = dataclasses.asdict(self)
@@ -295,7 +301,7 @@ def build_learning_snapshot(identity: AppIdentity) -> dict[str, Any]:
     )
     if identity.uses_access_code:
         snapshot["login_method"] = "access_code"
-    else:
+    elif not identity.uses_flower_alias:
         snapshot.update(student_email=identity.email, student_number=identity.student_number)
     return snapshot
 
@@ -810,6 +816,34 @@ class FirebaseBackend:
             "role": "student", "login_method": "access_code",
         }, merge=True)
 
+    def register_google_student(self, identity: AppIdentity) -> None:
+        require_role(identity, "student")
+        if self.settings.student_login_mode != "google" or self.settings.classroom_cohort != PRODUCTION_GOOGLE_CLASSROOM:
+            raise AuthorizationError("Google 학생 등록을 지원하는 수업이 아닙니다.")
+        if (not identity.email or identity.uses_access_code or identity.class_id not in self.settings.class_ids
+                or not identity.student_number.strip() or not identity.name.strip()):
+            raise ValueError("학급, 이름, 학번을 확인해 주세요.")
+        profile = self._collection("users").document(identity.uid)
+
+        @self._firestore.transactional
+        def register(transaction):
+            previous = profile.get(transaction=transaction).to_dict() or {}
+            if previous.get("flower_alias"):
+                return
+            available = self._available_alias_refs(identity.class_id, transaction)
+            if not available:
+                raise ValueError("이 학급의 등록 정원이 찼습니다. 선생님께 문의하세요.")
+            alias, alias_ref = available[0]
+            transaction.create(alias_ref, {"class_id": identity.class_id, "alias": alias, "uid": identity.uid})
+            transaction.set(profile, {
+                "uid": identity.uid, "role": "student", "login_method": "google",
+                "class_id": identity.class_id, "student_number": identity.student_number.strip()[:30],
+                "roster_name": identity.name.strip()[:40], "display_name": alias, "flower_alias": alias,
+                "updated_at": self._firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+
+        register(self.db.transaction())
+
     def _learning_document(self, identity: AppIdentity, unit: str):
         unit_key = hashlib.sha256(unit.encode("utf-8")).hexdigest()[:20]
         return self._collection("learning_sessions").document(f"{identity.uid}_{unit_key}")
@@ -936,7 +970,7 @@ class FirebaseBackend:
         }
         if identity.uses_access_code:
             payload["login_method"] = "access_code"
-        else:
+        elif not identity.uses_flower_alias:
             payload.update(student_email=identity.email, student_number=identity.student_number)
         if team:
             payload["team_member_uids"] = team["member_uids"]
@@ -1051,6 +1085,7 @@ def current_identity() -> AppIdentity | None:
         student_number=str(raw.get("student_number", "")),
         access_number=str(raw.get("access_number", "")),
         login_method=str(raw.get("login_method", "google")),
+        flower_alias_only=bool(raw.get("flower_alias_only", False)),
     )
 
 
@@ -1226,14 +1261,18 @@ def require_authenticated_identity(settings: FirebaseSettings) -> AppIdentity | 
         st.session_state.pop("hq_access_credentials", None)
         backend.upsert_user_profile(identity, {"display_name": name})
     else:
+        flower_mode = settings.classroom_cohort == PRODUCTION_GOOGLE_CLASSROOM
         class_id = str(profile.get("class_id", ""))
         student_number = str(profile.get("student_number", ""))
         display_name = str(profile.get("display_name", name))
-        if not class_id or not student_number:
+        flower_alias = str(profile.get("flower_alias") or "")
+        if not class_id or not student_number or (flower_mode and not flower_alias):
             st.header("학생 정보 등록", icon=":material/badge:")
             st.write("처음 한 번만 학급과 학번을 등록합니다. 이후 학습기록은 이 계정에 연결됩니다.")
+            if flower_mode:
+                st.caption("등록 후 꽃별명이 자동 배정됩니다. 학습 활동과 모둠에서는 꽃별명을 사용합니다.")
             with st.form("student_profile_form"):
-                entered_name = st.text_input("이름", value=display_name, max_chars=40)
+                entered_name = st.text_input("이름", value=str(profile.get("roster_name") or display_name), max_chars=40)
                 selected_class = st.selectbox("학급", settings.class_ids)
                 entered_number = st.text_input("학번", placeholder="예: 2101", max_chars=30)
                 saved = st.form_submit_button("학생 정보 저장", type="primary", use_container_width=True)
@@ -1249,17 +1288,26 @@ def require_authenticated_identity(settings: FirebaseSettings) -> AppIdentity | 
                         class_id=selected_class,
                         student_number=entered_number.strip(),
                     )
-                    backend.upsert_user_profile(identity, identity.as_dict())
-                    st.session_state["hq_identity"] = identity.as_dict()
-                    st.rerun()
+                    try:
+                        if flower_mode:
+                            backend.register_google_student(identity)
+                        else:
+                            backend.upsert_user_profile(identity, identity.as_dict())
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    except Exception:
+                        st.error("학생 정보를 등록하지 못했습니다. 다시 시도해 주세요.")
+                    else:
+                        st.rerun()
             st.stop()
         identity = AppIdentity(
             uid=uid,
-            email=email,
-            name=display_name,
+            email="" if flower_mode else email,
+            name=flower_alias if flower_mode else display_name,
             role="student",
             class_id=class_id,
-            student_number=student_number,
+            student_number="" if flower_mode else student_number,
+            flower_alias_only=flower_mode,
         )
 
     st.session_state["hq_identity"] = identity.as_dict()

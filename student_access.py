@@ -103,6 +103,10 @@ def record_uses_access_code(record: Mapping) -> bool:
     return record.get("login_method") == "access_code" or bool(record.get("access_number"))
 
 
+def record_uses_flower_alias(record: Mapping) -> bool:
+    return record_uses_access_code(record) or bool(record.get("flower_alias_only"))
+
+
 def generate_access_code() -> str:
     raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(20))
     return "-".join(raw[start:start + 5] for start in range(0, 20, 5))
