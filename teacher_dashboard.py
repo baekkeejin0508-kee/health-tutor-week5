@@ -10,10 +10,14 @@ import streamlit as st
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
+from assessment_pdf import assessment_pdf
 from evaluation_rubrics import RUBRICS, SCORE_LEVELS, rubric_for_submission, status_label
-from firebase_integration import current_identity, get_backend, load_firebase_settings
+from firebase_integration import LEAD_TEACHER_EMAIL, current_identity, get_backend, load_firebase_settings
 from quest_data import UNIT_CATALOG
-from student_access import MAX_CODES_PER_CLASS, TEAM_NAMES, code_digest, distribution_mark, record_uses_access_code
+from student_access import (
+    MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
+    record_uses_access_code, team_display_name,
+)
 
 
 ACCESS_CODE_COLUMNS = ("학급", "배부 표식", "접속코드")
@@ -65,6 +69,9 @@ if not settings.enabled or identity is None or identity.role != "teacher":
     st.stop()
 
 st.title("교사 평가 대시보드", anchor=False)
+is_lead_teacher = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
+if is_lead_teacher:
+    st.badge("대표교사 · 최종 점수 확정 가능", color="green")
 teacher_count = len(settings.teacher_emails)
 teacher_scope = f"등록된 교사 계정 {teacher_count}개" if teacher_count else "등록된 교사 계정"
 st.caption(
@@ -98,9 +105,11 @@ REVIEW_STATUSES = ("reviewing", "revision_requested", "evaluated")
 
 def evaluation_status_selector(item, key):
     current = item.get("status")
+    options = REVIEW_STATUSES if is_lead_teacher else REVIEW_STATUSES[:2]
     return st.selectbox(
-        "평가 상태", REVIEW_STATUSES, key=key, format_func=status_label,
-        index=REVIEW_STATUSES.index(current) if current in REVIEW_STATUSES else 0,
+        "평가 상태", options, key=key,
+        format_func=lambda value: "최종 점수 반영" if value == "evaluated" else status_label(value),
+        index=options.index(current) if current in options else 0,
     )
 
 
@@ -120,7 +129,8 @@ def render_attachment(item, index, file_info, *, in_dialog=False):
     st.text(str(file_info.get("name", "첨부 파일")))
     url_key = f"signed_preview_{submission_id}_{index}"
     location = "rubric" if in_dialog else "list"
-    if storage_path and st.button("첨부파일 열기 · 15분", key=f"signed_{location}_{submission_id}_{index}"):
+    label = "제출 PDF 열기 · 15분" if content_type == "application/pdf" else "첨부파일 열기 · 15분"
+    if storage_path and st.button(label, key=f"signed_{location}_{submission_id}_{index}"):
         try:
             url = backend.signed_download_url(identity, storage_path)
             st.session_state[url_key] = (url, monotonic() + 890)
@@ -135,7 +145,7 @@ def render_attachment(item, index, file_info, *, in_dialog=False):
             st.video(url)
         elif content_type.startswith("image/"):
             st.image(url)
-        st.link_button("원본 파일 열기", url)
+        st.link_button("원본 PDF 열기" if content_type == "application/pdf" else "원본 파일 열기", url)
     elif preview:
         st.session_state.pop(url_key, None)
         st.caption("열람 시간이 지났습니다. 첨부파일 열기 버튼을 다시 누르세요.")
@@ -177,18 +187,24 @@ def show_rubric_dialog(item):
     levels = list(SCORE_LEVELS)
     st.caption("항목당 25점, 총 100점입니다. 제출물에서 확인한 근거에 맞는 수준을 각 항목에서 선택하세요.")
     scores = {}
-    with st.form(f"rubric_form_{submission_id}"):
+    locked = item.get("status") == "evaluated" and not is_lead_teacher
+    if locked:
+        st.info("대표교사가 최종 점수를 확정했습니다.")
+    with st.container(key=f"rubric_form_{submission_id}"):
         for key, label, evidence in criteria:
             previous = saved.get(key)
             st.caption(f"{label} · 만점 기준: {evidence}")
             scores[key] = st.selectbox(
                 label, levels, index=levels.index(previous) if previous in levels else None,
                 placeholder="점수 수준 선택", format_func=lambda value: f"{value}점 · {SCORE_LEVELS[value]}",
+                key=f"rubric_points_{submission_id}_{key}", disabled=locked,
             )
         feedback = st.text_area("교사 피드백", value=str(item.get("teacher_feedback") or ""), max_chars=5000)
         status = evaluation_status_selector(item, f"rubric_status_{submission_id}")
-        submit = st.form_submit_button(
-            "항목별 점수와 평가 저장", type="primary", disabled=not rubric_save_available,
+        st.metric("평가 총점", f"{sum(value or 0 for value in scores.values())} / 100")
+        submit = st.button(
+            "항목별 점수와 평가 저장", type="primary", disabled=locked or not rubric_save_available,
+            key=f"save_rubric_{submission_id}",
         )
     if not rubric_save_available:
         st.warning(restart_message)
@@ -210,8 +226,26 @@ def show_rubric_dialog(item):
 code_mode = settings.student_login_mode == "access_code"
 students = [item for item in data["users"] if item.get("role") == "student"
             and record_uses_access_code(item) == code_mode]
+current_names = {item["uid"]: item["display_name"] for item in students
+                 if item.get("uid") and item.get("display_name")}
 submissions = [item for item in data["submissions"] if record_uses_access_code(item) == code_mode]
+submissions = [
+    {**item, "team_name": team_display_name(settings.class_ids, item["class_id"], item["team_name"])}
+    if item.get("team_name") and item.get("class_id") in settings.class_ids else item
+    for item in submissions
+]
 sessions = [item for item in data["sessions"] if record_uses_access_code(item) == code_mode]
+if code_mode:
+    submissions = [
+        {**item, "student_name": current_names.get(item.get("student_uid"), item.get("student_name", "")),
+         "team_members": ", ".join(
+             current_names.get(uid, old_name)
+             for uid, old_name in zip(item.get("team_member_uids", []), item.get("team_members", "").split(", "))
+         ) or item.get("team_members", "")}
+        for item in submissions
+    ]
+    sessions = [{**item, "student_name": current_names.get(item.get("student_uid"), item.get("student_name", ""))}
+                for item in sessions]
 st.caption("학생 로그인 방식 · 개별 접속코드" if code_mode else "학생 로그인 방식 · Google")
 
 if code_mode:
@@ -236,6 +270,17 @@ if code_mode:
                 )
     with st.expander("학생 접속코드 발급 및 꽃 별명 확인"):
         st.caption("학생에게는 접속코드만 전달하세요. 배부 표식은 교사가 명단과 접속코드를 대조할 때 사용합니다. 실명과 표식의 대응은 학교 내부 명부에만 기록하세요.")
+        if st.session_state.pop("hq_aliases_normalized", False):
+            st.success("다섯 반의 꽃 별명 정리를 마쳤습니다. 아래에서 배부 표식과 새 별명을 확인하세요.")
+        st.caption("예전에 배정한 별명도 5개 반에서 겹치지 않게 정리할 수 있습니다. 학생 접속코드와 배부 표식은 그대로 사용할 수 있습니다.")
+        if st.button("전체 학급 꽃 별명 중복 정리", key="normalize_student_aliases"):
+            try:
+                backend.normalize_student_aliases(identity)
+            except Exception:
+                st.error("꽃 별명을 정리하지 못했습니다. 다시 시도해 주세요.")
+            else:
+                st.session_state["hq_aliases_normalized"] = True
+                st.rerun()
         with st.form("issue_student_codes"):
             class_id = st.selectbox("발급할 학급", settings.class_ids)
             count = st.number_input("발급 수", min_value=1, max_value=MAX_CODES_PER_CLASS, value=1,
@@ -250,6 +295,13 @@ if code_mode:
                 st.error(str(exc))
             except Exception:
                 st.error("접속코드를 발급하지 못했습니다. Firebase 연결을 확인하고 다시 시도해 주세요.")
+        alias_class = st.selectbox("기존 접속코드 별명을 배정할 학급", settings.class_ids)
+        if st.button("기존 코드의 미배정 꽃 별명 채우기", key="assign_pending_aliases"):
+            try:
+                assigned_count = backend.assign_pending_aliases(identity, alias_class)
+                st.success(f"꽃 별명 {assigned_count}개를 배정했습니다. 아래 배부 표식으로 확인하세요.")
+            except Exception:
+                st.error("기존 코드의 꽃 별명을 배정하지 못했습니다.")
 
         try:
             roster = sorted(backend.list_access_roster(identity),
@@ -312,7 +364,8 @@ if code_mode:
                     st.error("코드를 재발급하지 못했습니다.")
         if codes := st.session_state.get("issued_student_codes"):
             st.warning("접속코드 파일을 지금 저장하세요. ‘접속코드’ 열의 값만 각 학생에게 개별 전달하세요.")
-            st.table(codes)
+            aliases = {distribution_mark(row["uid"]): row.get("alias") for row in roster}
+            st.table([{**row, "꽃 별명": aliases.get(row["배부 표식"]) or "미배정"} for row in codes])
             st.download_button(
                 f"접속코드 {len(codes)}개 엑셀(.xlsx) 다운로드",
                 access_codes_workbook(codes),
@@ -331,11 +384,13 @@ if code_mode:
                 st.session_state.pop("issued_student_codes", None)
                 st.rerun()
 with st.expander("모둠 편성 관리"):
-    st.caption("학생이 등록을 마치면 같은 반에서 2~6명을 묶으세요. 편성은 학생 화면에 자동으로 표시됩니다.")
+    st.caption("접속한 학생을 꽃 별명 순으로 정렬해 4명씩 편성합니다. 인원에 따라 5~6명으로 조정됩니다.")
     team_class = st.selectbox("모둠을 편성할 학급", settings.class_ids)
     if code_mode:
+        logged_in = {row.get("uid") for row in students}
         class_students = {row["uid"]: row["alias"] for row in roster
-                          if row["class_id"] == team_class and row.get("alias")}
+                          if row["class_id"] == team_class and row.get("alias") and row["uid"] in logged_in
+                          and row["expires_at"] > datetime.now(timezone.utc)}
     else:
         class_students = {row["uid"]: f"{row['student_number']} {row['display_name']}" for row in students
                           if row.get("class_id") == team_class and row.get("uid")
@@ -345,15 +400,27 @@ with st.expander("모둠 편성 관리"):
     except Exception:
         st.error("모둠 명단을 가져오지 못했습니다.")
     else:
+        team_labels = class_team_labels(settings.class_ids, team_class, teams)
+        if st.button("미편성 학생 자동으로 모둠 편성", type="primary", key="auto_arrange"):
+            try:
+                created, remaining = backend.arrange_class_teams(identity, team_class)
+                st.toast(f"{created}개 모둠 편성 · 대기 {remaining}명", icon=":material/groups:")
+                st.rerun()
+            except Exception:
+                st.error("자동 모둠 편성을 저장하지 못했습니다.")
         if teams:
             st.dataframe([
-                {"모둠 이름": team["name"], "모둠원": ", ".join(team["aliases"])}
-                for team in teams.values()
+                {"모둠 이름": team_labels[name], "모둠원": ", ".join(team["aliases"])}
+                for name, team in teams.items()
             ], hide_index=True)
-        if len(class_students) < 2:
-            st.info("이 학급에 등록한 학생이 2명 이상이면 모둠을 만들 수 있습니다.")
+        if len(class_students) < 4:
+            st.info("이 학급에 접속한 학생이 4명 이상이면 모둠을 만들 수 있습니다.")
         else:
-            team_name = st.selectbox("모둠 이름 선택", TEAM_NAMES)
+            used_labels = set(team_labels.values())
+            names = list(teams) + [name for name in class_team_names(settings.class_ids, team_class)
+                                   if name not in used_labels and name not in teams]
+            team_name = st.selectbox("모둠 이름 선택", names, key=f"team_name_{team_class}",
+                                     format_func=lambda name: team_labels.get(name, name))
             assigned = {uid for name, team in teams.items() if name != team_name for uid in team["member_uids"]}
             eligible = [uid for uid in class_students if uid not in assigned]
             current = teams.get(team_name, {}).get("member_uids", [])
@@ -455,6 +522,18 @@ voice_count = sum(
     for item in finals
 )
 st.caption(f"모의상황실습 최종 제출 {len(finals)}건 · 음성 첨부 {voice_count}건")
+st.subheader("평가 총점 그래프")
+scores_for_chart = [
+    {"제출물": f"{item.get('class_id', '')} · {item.get('team_name') or item.get('student_name', '')} · "
+               f"{item.get('unit_name', '')} · {item['submission_id'][:8]}",
+     "총점": item["rubric_score"], "점수 상태": "최종 반영" if item.get("status") == "evaluated" else "검토 점수"}
+    for item in filtered if item.get("rubric_score") is not None
+]
+if scores_for_chart:
+    st.bar_chart(scores_for_chart, x="제출물", y="총점", color="점수 상태", horizontal=True)
+else:
+    st.caption("항목별 채점을 저장하면 총점이 여기에 표시됩니다.")
+
 st.caption("첨부파일 열기 버튼은 교사가 평가할 때 쓰는 15분짜리 접근 주소를 발급합니다. 주소를 공유하면 만료 전까지 받은 사람이 파일에 접근할 수 있으므로 전달하지 마세요.")
 for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "")), reverse=True):
     submission_id = str(item.get("submission_id", ""))
@@ -467,9 +546,29 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
         label = f"개인 자료 · {student_number}{item.get('student_name', '')}"
     title = f"{item.get('class_id', '')} · {label} · {item.get('unit_name', '단원 미입력')}"
     with st.expander(title):
+        if item.get("activity") == "individual_missions":
+            st.badge("기초·중급·심화 개인 미션 기록", color="blue")
         if item.get("activity") == "final_simulation":
             st.badge("모의상황실습 최종 제출", color="green")
             st.text(item.get("simulation_title", ""))
+            if st.toggle("모둠 답안과 평가 PDF 보기", key=f"team_pdf_{submission_id}"):
+                score = item.get("rubric_score")
+                rubric_id = rubric_for_submission(item)
+                details = (item.get("rubric_details") or {}).get("scores", {})
+                pdf = assessment_pdf("모둠 최종 답안과 교사 평가", [
+                    ("학급과 모둠", f"{item.get('class_id', '')} · {item.get('team_name', '')}"),
+                    ("모둠원", item.get("team_members")),
+                    ("대표 제출자", item.get("student_name")),
+                    ("단원과 상황", f"{item.get('unit_name', '')} · {item.get('simulation_title', '')}"),
+                    ("모둠 최종 답안", item.get("reflection")),
+                    ("평가 상태", status_label(item.get("status", "submitted"))),
+                    ("평가 총점", f"{score}/100" if score is not None else "채점 전"),
+                    ("항목별 점수", " · ".join(f"{name} {details[key]}/25" for key, name, _ in RUBRICS[rubric_id][1] if key in details)),
+                    ("교사 피드백", item.get("teacher_feedback")),
+                ])
+                st.pdf(pdf, key=f"team_pdf_preview_{submission_id}", alt="모둠 답안과 교사 평가")
+                st.download_button("모둠 답안 PDF 다운로드", pdf, f"모둠답안_{submission_id[:8]}.pdf",
+                                   "application/pdf", key=f"download_team_pdf_{submission_id}", on_click="ignore")
         if item.get("team_members"):
             st.text(f"{item.get('team_name') or '모둠'} · {item['team_members']}")
         st.text(item.get("reflection") or "성찰 내용 없음")
@@ -492,6 +591,7 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
         if rubric_scores:
             st.caption(" · ".join(f"{label} {rubric_scores.get(key, 0)}/25" for key, label, _ in RUBRICS[rubric_id][1]))
 
+        locked = item.get("status") == "evaluated" and not is_lead_teacher
         with st.form(f"feedback_{submission_id}"):
             score = st.slider("평가 총점", 0, 100, int(item.get("rubric_score") or 0), disabled=bool(rubric_scores),
                               help="항목별 채점을 저장한 뒤에는 루브릭 팝업에서 점수를 수정합니다.")
@@ -502,7 +602,7 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
                 key=f"manual_feedback_{submission_id}",
             )
             status = evaluation_status_selector(item, f"manual_status_{submission_id}")
-            save = st.form_submit_button("평가 저장", type="primary", disabled=not rubric_save_available)
+            save = st.form_submit_button("평가 저장", type="primary", disabled=locked or not rubric_save_available)
         if save:
             try:
                 backend.save_teacher_feedback(identity, submission_id, score, feedback, status, rubric_scores=rubric_scores)

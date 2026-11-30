@@ -13,6 +13,7 @@ import streamlit as st
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from assessment_pdf import assessment_pdf
 from quest_data import UNIT_CATALOG
 from firebase_integration import (
     SIMULATION_ANSWER_KEYS,
@@ -97,7 +98,15 @@ st.html(
             border-radius: 18px;
             padding: 1.3rem 1.15rem 1.2rem;
         }
+        .st-key-ragpbl_hero h1 { font-size: 1.65rem; }
+        .st-key-ragpbl_steps button { min-height: 44px; }
+        .st-key-ragpbl_scenarios [data-testid="stHorizontalBlock"] { flex-direction: column; }
+        .st-key-ragpbl_scenarios [data-testid="stColumn"] { width: 100%; flex: auto; }
     }
+    .st-key-ragpbl_steps button { color: #17466F; border-color: #729AC0; }
+    .st-key-ragpbl_next button { background: #11685B; border-color: #11685B; color: white; }
+    .st-key-ragpbl_voice button[kind="primary"] { background: #624093; border-color: #624093; color: white; }
+    .st-key-ragpbl_send button { background: #20518A; border-color: #20518A; color: white; }
     </style>
     """
 )
@@ -133,11 +142,35 @@ def show_final_receipt(receipt: str) -> None:
         st.switch_page("student_submission.py")
 
 
+def show_team_draft(backend, identity, unit_name, members, draft) -> None:
+    representative = draft["representative_uid"]
+    st.info(f"모둠대표 {members[representative]} 학생이 답안과 녹음을 교사에게 제출해 주세요.",
+            title="5-4단계 · 대표 제출")
+    with st.expander("확정된 모둠 답안 보기"):
+        st.text(draft["answer"])
+    if identity.uid != representative:
+        st.button("대표 제출 상태 새로고침", width="stretch")
+        return
+    with st.container(key="ragpbl_send"):
+        send = st.button("모둠원 전체 명단과 함께 교사에게 제출", type="primary", width="stretch")
+    if send:
+        try:
+            with st.spinner("모둠 답안과 녹음을 교사 제출함에 저장하고 있습니다."):
+                st.session_state["hq_final_submission_id"] = backend.submit_team_draft(identity, unit_name)
+            persist_learning_now()
+            st.rerun()
+        except Exception:
+            st.error("모둠 제출을 완료하지 못했습니다. 다시 시도해 주세요.")
+
+
 def reset_learning() -> None:
     for state_key, default in STATE_DEFAULTS.items():
         st.session_state[state_key] = default
     for state_key in SIMULATION_ANSWER_KEYS:
         st.session_state.pop(state_key, None)
+    for key in list(st.session_state):
+        if key.startswith("ragpbl_team_flow:") or key == "ragpbl_visible_stage":
+            st.session_state.pop(key)
 
 
 def fallback_discovery(unit_name: str, questions: list[str], prior_knowledge: str) -> DiscoveryResult:
@@ -316,33 +349,144 @@ with st.sidebar:
     st.caption("실제 환자 정보, 학생의 건강정보, 전화번호·이메일·주민등록번호는 입력하지 마세요.")
 
 
-discovery: DiscoveryResult | None = st.session_state.ragpbl_discovery
-scenario = selected_scenario()
-review: PBLReview | None = st.session_state.ragpbl_review
-stage = 4 if review else 3 if scenario else 2 if discovery else 1
+assigned_team = None
+backend = None
+representative = None
+shared_scenario = None
+members = {}
+if identity:
+    try:
+        backend = get_backend()
+        assigned_team = backend.get_student_team(identity)
+    except Exception:
+        st.error("모둠 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.")
+        st.button("모둠 정보 다시 불러오기")
+        st.stop()
+    if assigned_team:
+        notice = f"당신의 모둠 이름은 {assigned_team['name']}입니다."
+        if st.session_state.get("ragpbl_team_notice") != notice:
+            st.toast(notice, icon=":material/groups:")
+            st.session_state["ragpbl_team_notice"] = notice
+        st.info(notice)
+        st.caption("모둠원 · " + " · ".join(assigned_team["aliases"]))
 
-if st.session_state.get("hq_integrated_mode", False) and st.session_state.get("ragpbl_entry_source") == "mission_room":
-    st.info(
-        "간호 미션룸에서 완료한 교과목과 단원을 이어받았습니다. "
-        "이제 배운 내용에서 궁금한 질문을 자신의 말로 적어 보세요.",
-        icon=":material/route:",
-    )
+    report_key = f"ragpbl_missions_receipt:{unit_name}"
+    if backend and not st.session_state.get(report_key):
+        try:
+            scenario_data = get_current_scenario_data()
+            submissions = st.session_state["hq_submissions"]
+            fields = [("학급과 학생", f"{identity.class_id} · {identity.name}"), ("단원", unit_name)]
+            for label, mission in zip(("기초", "중급", "심화"), scenario_data["missions"]):
+                answer = submissions[mission["id"]]
+                choice = mission["options"][answer["selected_idx"]]
+                fields.append((label, f"{mission['title']}\n선택: {choice}\n나의 근거: {answer.get('rationale', '')}"))
+            pdf = assessment_pdf("개인 미션 활동 기록", fields)
+            st.session_state[report_key] = backend.create_submission(identity, {
+                "activity": "individual_missions", "submission_type": "개인", "unit_name": unit_name,
+            }, [("개인_미션_활동기록.pdf", "application/pdf", pdf)])
+        except Exception:
+            st.warning("개인 미션 PDF를 교사 제출함에 저장하지 못했습니다. 다시 시도할 수 있습니다.")
+            st.button("개인 PDF 다시 제출", key="ragpbl_retry_individual")
+
+    if receipt := st.session_state.get("hq_final_submission_id"):
+        show_final_receipt(receipt)
+        st.stop()
+    if not assigned_team:
+        st.info("선생님이 모둠을 편성하면 대표를 정하고 실습을 시작할 수 있습니다.")
+        st.button("모둠 편성 확인", width="stretch")
+        st.stop()
+    members = dict(zip(assigned_team["member_uids"], assigned_team["aliases"], strict=True))
+    try:
+        plan = backend.get_team_simulation_plan(identity, unit_name)
+        if not plan:
+            receipt = backend.get_team_final_receipt(
+                identity, unit_name[:200], assigned_team.get("team_key", assigned_team["name"]),
+            )
+            previous_draft = None if receipt else backend.get_team_draft(identity, unit_name)
+        if plan.get("scenario"):
+            shared_scenario = ScenarioCandidate.model_validate(plan["scenario"])
+    except Exception:
+        st.error("모둠 실습 기록을 불러오지 못했습니다. 다시 시도해 주세요.")
+        st.button("모둠 기록 다시 불러오기")
+        st.stop()
+    if not plan:
+        if receipt:
+            show_final_receipt(receipt)
+            st.stop()
+        if previous_draft:
+            show_team_draft(backend, identity, unit_name, members, previous_draft)
+            st.stop()
+        if not 4 <= len(members) <= 6:
+            st.warning("모둠원이 4~6명이 되도록 선생님에게 편성을 확인해 달라고 하세요.")
+            st.stop()
+        st.info("모둠원과 상의해 한 명을 정하세요. 대표가 실습 상황 3개 중 하나를 고르고, 나중에 모둠 답안도 제출합니다.",
+                title="준비 단계 · 모둠대표 선정")
+        nominee = st.selectbox("모둠대표자를 누구로 할까요?", list(members), index=None,
+                               format_func=members.__getitem__, key="ragpbl_nominee")
+        if st.button("모둠대표 확정", key="ragpbl_confirm_representative", type="primary",
+                     disabled=nominee is None, width="stretch"):
+            try:
+                backend.confirm_team_representative(identity, unit_name, nominee)
+            except ValueError as exc:
+                st.warning(str(exc))
+            except Exception:
+                st.error("모둠대표를 확정하지 못했습니다. 다시 시도해 주세요.")
+            else:
+                st.rerun()
+        st.button("다른 모둠원이 확정한 대표 확인", width="stretch")
+        st.stop()
+    representative = plan["representative_uid"]
+    st.caption(f"모둠대표 · {members[representative]}")
+    if shared_scenario:
+        st.success(f"우리 모둠의 실습 상황 · {shared_scenario.title}")
+
+discovery: DiscoveryResult | None = st.session_state.ragpbl_discovery
+if shared_scenario and discovery and selected_scenario() != shared_scenario:
+    scenarios = [shared_scenario if item.id == shared_scenario.id else item for item in discovery.scenarios]
+    discovery = discovery.model_copy(update={"scenarios": scenarios})
+    st.session_state.ragpbl_discovery = discovery
+    st.session_state.ragpbl_selected_id = shared_scenario.id
+    st.session_state.ragpbl_review = None
+    st.session_state.ragpbl_saved_answer = {}
+    st.session_state.pop("ragpbl_visible_stage", None)
+    for key in SIMULATION_ANSWER_KEYS:
+        st.session_state.pop(key, None)
+    persist_learning_now()
+
+scenario = selected_scenario() if not identity or shared_scenario else None
+review: PBLReview | None = st.session_state.ragpbl_review if scenario else None
+stage = 4 if review else 3 if scenario else 2 if discovery else 1
+latest = 5 if identity and review else stage
+visible = min(st.session_state.get("ragpbl_visible_stage", latest), latest) if identity else None
+labels = ("질문과 배경지식", "실습 상황 선택", "개인 해결안", "AI 피드백", "모둠 최종 답안")
+instructions = (
+    "수업에서 궁금했던 질문 두 가지와 현재 알고 있는 내용을 적어 보세요.",
+    "모둠대표가 상황 3개 중 하나를 선택하면 모든 모둠원이 같은 상황으로 진행합니다.",
+    "선택한 상황의 문제, 안전 행동과 판단 근거를 자신의 말로 작성하세요.",
+    "AI 피드백을 읽고 모둠에서 비교할 의견을 찾아보세요.",
+    "4~6명이 함께 의견을 비교한 뒤 합의한 답안을 작성하고 음성으로 설명하세요.",
+)
 
 with st.container(key="ragpbl_hero"):
     st.title("HEALTH QUEST — RAG PBL 실습실")
     st.markdown("학생의 질문을 수업 근거와 연결해 나만의 임상 모의실습을 설계합니다.")
     st.caption("예상 소요시간 10~15분 · 질문 분석 → 상황 선택 → 서술형 PBL 해결 → 피드백과 재도전")
-    st.progress(stage / 4, text=f"현재 {stage}/4단계")
-    with st.container(horizontal=True):
-        for index, label in enumerate(("질문·지식 확인", "상황 3개 비교", "PBL 서술", "피드백·성장"), start=1):
-            color = "green" if index < stage else "blue" if index == stage else "gray"
-            st.badge(label, color=color)
+    st.progress((visible or stage) / (5 if identity else 4), text=f"현재 {visible or stage}/{5 if identity else 4}단계")
 
+if identity:
+    st.info(instructions[visible - 1], title=f"{visible}단계 · {labels[visible - 1]}")
+    with st.container(horizontal=True, key="ragpbl_steps"):
+        if visible > 1 and st.button("이전 단계 보기", key="ragpbl_previous"):
+            st.session_state["ragpbl_visible_stage"] = visible - 1
+            st.rerun()
+        if visible < latest and st.button(f"다음 · {labels[visible]}", key="ragpbl_next_stage", type="primary"):
+            st.session_state["ragpbl_visible_stage"] = visible + 1
+            st.rerun()
 
-st.header("1. 내가 궁금한 질문과 현재 생각", icon=":material/edit_note:")
-st.caption("질문의 어려운 단어보다 개념을 어떻게 연결하는지가 중요합니다. 두 질문은 필수이고 세 번째는 선택입니다.")
 
 if not discovery:
+    st.header("1. 내가 궁금한 질문과 현재 생각", icon=":material/edit_note:")
+    st.caption("질문의 어려운 단어보다 개념을 어떻게 연결하는지가 중요합니다. 두 질문은 필수이고 세 번째는 선택입니다.")
     unit = UNIT_CATALOG[unit_name]
     samples = list(unit.get("sample_questions", []))[:3]
     with st.container(key="ragpbl_question_help"):
@@ -373,8 +517,11 @@ if not discovery:
             height=130,
             max_chars=1200,
         )
+        analyze_label = "내 질문과 배경지식 저장" if identity and (identity.uid != representative or shared_scenario) else (
+            "질문 분석하고 모의실습 3개 만들기"
+        )
         analyze = st.form_submit_button(
-            "질문 분석하고 모의실습 3개 만들기",
+            analyze_label,
             icon=":material/psychology:",
             type="primary",
             width="stretch",
@@ -415,9 +562,10 @@ if not discovery:
                         source_mode = "교과서·공공자료 RAG"
                 st.session_state.ragpbl_discovery = result
                 st.session_state.ragpbl_source_mode = source_mode
+                st.session_state.pop("ragpbl_visible_stage", None)
                 persist_learning_now()
                 st.rerun()
-else:
+elif visible in (None, 1):
     with st.container(border=True):
         st.badge(f"현재 지식수준: {discovery.knowledge_level}", color="green")
         st.markdown(discovery.level_reason)
@@ -431,10 +579,18 @@ else:
             )
 
 
-if discovery:
+if identity and visible == 2 and not shared_scenario and identity.uid != representative:
+    st.info(f"{members[representative]} 학생이 세 가지 상황을 비교해 하나를 선택하고 있습니다.")
+    st.button("대표가 선택한 상황 확인", type="primary", width="stretch")
+elif identity and visible == 2 and shared_scenario:
+    st.info("대표가 확정한 상황입니다. ‘다음 · 개인 해결안’으로 이동해 답안을 작성하세요.")
+elif discovery and visible in (None, 2):
     st.header("2. 모의실습 상황 3개 중 하나 선택", icon=":material/view_carousel:")
-    st.caption("각 상황의 임상 단서와 PBL 과제를 비교한 뒤, 내가 가장 깊이 해결해 보고 싶은 상황을 고르세요.")
-    cards = st.columns(3, gap="medium")
+    if identity:
+        st.caption("대표 학생은 모둠원과 세 상황을 비교한 뒤 함께 해결할 상황 하나를 확정하세요.")
+    else:
+        st.caption("각 상황의 임상 단서와 PBL 과제를 비교한 뒤, 내가 가장 깊이 해결해 보고 싶은 상황을 고르세요.")
+    cards = st.container(key="ragpbl_scenarios").columns(3, gap="medium")
     for column, item in zip(cards, discovery.scenarios):
         with column.container(border=True, height="stretch"):
             st.badge(f"상황 {item.id}", color="blue")
@@ -446,14 +602,30 @@ if discovery:
             st.caption("연결할 개념: " + " · ".join(item.concepts_to_use))
             st.markdown(item.pbl_task)
             st.space("stretch")
-            selected = st.session_state.ragpbl_selected_id == item.id
+            selected = not identity and st.session_state.ragpbl_selected_id == item.id
+            button_label = f"상황 {item.id} 선택"
+            if identity:
+                button_label = f"상황 {item.id}로 모둠 실습 시작"
+            elif selected:
+                button_label = "선택됨"
             if st.button(
-                "선택됨" if selected else f"상황 {item.id} 선택",
+                button_label,
                 key=f"ragpbl_select_{item.id}",
                 type="primary" if selected else "secondary",
                 icon=":material/check_circle:" if selected else ":material/arrow_forward:",
                 width="stretch",
             ):
+                if identity:
+                    try:
+                        backend.choose_team_simulation_scenario(identity, unit_name, item.model_dump(mode="json"))
+                    except (ValueError, PermissionError) as exc:
+                        st.warning(str(exc))
+                    except Exception:
+                        st.error("모둠 상황을 저장하지 못했습니다. 다시 시도해 주세요.")
+                    else:
+                        st.session_state["ragpbl_visible_stage"] = 3
+                        st.rerun()
+                    continue
                 if not selected:
                     st.session_state.ragpbl_selected_id = item.id
                     st.session_state.ragpbl_review = None
@@ -461,11 +633,12 @@ if discovery:
                     for key in SIMULATION_ANSWER_KEYS:
                         st.session_state.pop(key, None)
                     persist_learning_now()
-                    st.rerun()
+                st.session_state["ragpbl_visible_stage"] = 3
+                st.rerun()
 
 
 scenario = selected_scenario()
-if scenario:
+if scenario and visible in (None, 3):
     for key, value in st.session_state.ragpbl_saved_answer.items():
         st.session_state.setdefault(key, value)
     st.header("3. 선택한 상황의 PBL 해결안 작성", icon=":material/edit_note:")
@@ -555,13 +728,14 @@ if scenario:
             st.session_state.ragpbl_review_source_mode = review_source
             st.session_state.ragpbl_saved_answer = dict(zip(SIMULATION_ANSWER_KEYS, answer_parts))
             st.session_state.ragpbl_attempts += 1
+            st.session_state.pop("ragpbl_visible_stage", None)
             persist_learning_now()
             st.rerun()
 
 
 review = st.session_state.ragpbl_review
 scenario = selected_scenario()
-if review and scenario and discovery:
+if review and scenario and discovery and visible in (None, 4):
     st.header("4. 답안 피드백과 성장 기록", icon=":material/trending_up:")
     if st.session_state.ragpbl_review_source_mode:
         st.caption(f"피드백 방식: {st.session_state.ragpbl_review_source_mode}")
@@ -592,15 +766,6 @@ if review and scenario and discovery:
     st.caption("안전 피드백: " + review.safety_feedback)
     if review.teacher_review_needed:
         st.warning(review.teacher_review_reason, title="교사 확인 필요", icon=":material/supervisor_account:")
-
-    assigned_team = None
-    team_lookup_failed = False
-    if identity:
-        try:
-            backend = get_backend()
-            assigned_team = backend.get_student_team(identity)
-        except Exception:
-            team_lookup_failed = True
 
     if identity:
         learner_code = identity.name if identity.uses_access_code else identity.student_number
@@ -646,66 +811,76 @@ if review and scenario and discovery:
         )
     st.caption(f"피드백 받은 횟수: {st.session_state.ragpbl_attempts}회")
 
-    if identity:
-        st.header("5. 모둠 답안과 음성 보고 제출")
-        st.success("개인 모의상황실습 답안을 완료했습니다.")
-        st.caption("개인 모의상황실습을 마친 모둠원 중 한 명이 공동 답안과 음성을 제출하세요. 제출 후에는 모든 모둠원이 ‘수행평가 제출’에서 확인할 수 있습니다.")
-        receipt_key = "hq_final_submission_id"
-        if receipt := st.session_state.get(receipt_key):
-            show_final_receipt(receipt)
-            st.stop()
-        st.warning("모둠에서 합의한 최종 답안을 함께 말로 설명하고 녹음하세요. 음성을 첨부해야 최종 제출할 수 있습니다.",
-                   title="모둠 음성 보고 필수", icon=":material/mic:")
-        if identity.uses_access_code:
-            st.caption("녹음과 답안에는 팀원의 실명·학번 대신 꽃 별명을 사용하세요.")
-        if team_lookup_failed:
-            st.error("모둠 편성을 가져오지 못했습니다. 새로고침 후 다시 시도해 주세요.")
-            st.stop()
-        if assigned_team is None:
-            st.info("선생님이 모둠을 편성하면 모둠 이름과 모둠원이 여기에 표시되고 음성 제출이 열립니다.")
-            st.stop()
-        st.info(f"내 모둠 · {assigned_team['name']} — {', '.join(assigned_team['aliases'])}")
-        try:
-            team_receipt = backend.get_team_final_receipt(identity, unit_name[:200], assigned_team["name"])
-        except Exception:
-            st.error("모둠 제출 기록을 확인하지 못했습니다. 다시 시도해 주세요.")
-            st.stop()
-        if team_receipt:
-            show_final_receipt(team_receipt)
-            st.stop()
-        with st.form("final_team_simulation", clear_on_submit=False):
-            team_answer = st.text_area("토의 후 합의한 모둠 최종 답안", max_chars=5000)
-            with st.container(border=True, key="team_voice_recorder"):
-                st.subheader("모둠 음성 녹음", icon=":material/mic:")
-                recorded = st.audio_input(
-                    "마이크 버튼을 눌러 녹음 시작",
-                    help="브라우저에서 마이크 사용을 허용하세요. 녹음을 끝내면 재생해서 확인할 수 있습니다.",
-                )
-                uploaded_audio = st.file_uploader("이미 녹음한 경우 WAV 또는 MP3 첨부", type=["wav", "mp3"])
-            submit_team = st.form_submit_button(
-                "모둠 답안과 음성을 교사에게 제출", type="primary", width="stretch",
-            )
-        if submit_team:
-            audio = recorded if recorded is not None else uploaded_audio
-            if not team_answer.strip() or audio is None:
-                st.error("모둠 최종 답안을 입력하고 음성을 첨부해 주세요.")
+if identity and visible == 5 and review and scenario:
+    with st.expander("모둠 토의에 가져갈 내 AI 피드백"):
+        st.write(review.revision_task)
+        for question in review.coaching_questions:
+            st.write(question)
+    if not 4 <= len(assigned_team["member_uids"]) <= 6:
+        st.warning("모둠원이 4~6명이 되도록 선생님에게 편성을 확인해 달라고 하세요.")
+        st.stop()
+    try:
+        team_receipt = backend.get_team_final_receipt(
+            identity, unit_name[:200], assigned_team.get("team_key", assigned_team["name"]),
+        )
+        draft = None if team_receipt else backend.get_team_draft(identity, unit_name)
+    except Exception:
+        st.error("모둠 제출 기록을 불러오지 못했습니다. 다시 시도해 주세요.")
+        st.button("모둠 기록 다시 불러오기")
+        st.stop()
+    if team_receipt:
+        show_final_receipt(team_receipt)
+        st.stop()
+    if draft:
+        show_team_draft(backend, identity, unit_name, members, draft)
+        st.stop()
+
+    flow_key = f"ragpbl_team_flow:{unit_name}:{scenario.id}"
+    flow = st.session_state.setdefault(flow_key, {})
+    if not flow.get("answer"):
+        st.info("각자의 판단과 근거를 돌아가며 설명하세요. 의견이 다른 점을 비교하고, 합의한 행동 순서와 그 이유를 한 답안에 적으세요.",
+                title="5-1단계 · 공동 토의와 답안 작성")
+        with st.form("final_team_simulation"):
+            answer = st.text_area("토의 후 합의한 모둠 최종 답안", max_chars=5000)
+            with st.container(key="ragpbl_next"):
+                next_step = st.form_submit_button("공동 답안 저장하고 녹음으로 이동", type="primary", width="stretch")
+        if next_step:
+            guard = guard_student_text(answer)
+            if len(answer.strip()) < 20:
+                st.warning("합의한 해결안과 근거를 20자 이상 작성해 주세요.")
+            elif not guard.safe:
+                st.warning(guard.message)
             else:
-                try:
-                    with st.spinner("교사 제출함에 모둠 답안과 음성을 저장하는 중입니다."):
-                        st.session_state[receipt_key] = backend.create_submission(
-                            identity,
-                            {
-                                "activity": "final_simulation",
-                                "unit_name": unit_name,
-                                "simulation_title": scenario.title,
-                                "submission_type": "팀",
-                                "reflection": team_answer,
-                            },
-                            [(audio.name, audio.type or "", audio.getvalue())],
-                        )
-                    persist_learning_now()
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(str(exc))
-                except Exception:
-                    st.error("교사 제출함에 저장하지 못했습니다. 입력한 내용과 음성을 유지한 채 다시 시도해 주세요.")
+                flow["answer"] = answer.strip()
+                st.rerun()
+    elif not flow.get("audio"):
+        st.info("합의한 행동 순서와 판단 이유를 소리 내어 설명하세요. 녹음을 마치면 답안과 녹음을 확인할 수 있습니다.",
+                title="5-2단계 · 모둠 음성 녹음")
+        with st.container(border=True, key="ragpbl_voice"):
+            recorded = st.audio_input("모둠 음성 녹음")
+            uploaded = st.file_uploader("기존 녹음 첨부", type=["wav", "mp3"])
+        audio = recorded if recorded is not None else uploaded
+        if audio is not None:
+            flow["audio"] = (audio.name, audio.type or "", audio.getvalue())
+            st.rerun()
+        if st.button("공동 답안 다시 작성"):
+            flow.clear()
+            st.rerun()
+    else:
+        st.info(f"녹음을 확인하고 저장하면 처음에 정한 대표 {members[representative]} 학생이 교사에게 제출할 수 있습니다.",
+                title="5-3단계 · 답안과 녹음 확인")
+        st.audio(flow["audio"][2], format=flow["audio"][1] or "audio/wav")
+        with st.container(key="ragpbl_next"):
+            confirm = st.button("답안과 녹음 저장", type="primary", width="stretch")
+        if confirm:
+            try:
+                backend.save_team_draft(identity, unit_name, flow["answer"], flow["audio"], representative)
+                st.session_state.pop(flow_key, None)
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+            except Exception:
+                st.error("답안과 녹음을 저장하지 못했습니다. 새로고침해 모둠 기록을 확인하세요.")
+        if st.button("다시 녹음"):
+            flow.pop("audio")
+            st.rerun()

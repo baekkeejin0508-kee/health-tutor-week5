@@ -24,18 +24,22 @@ import streamlit as st
 from evaluation_rubrics import rubric_for_submission, validate_rubric_scores
 
 from student_access import (
-    FLOWER_ALIASES,
     MAX_CODES_PER_CLASS,
-    TEAM_NAMES,
     access_expiration,
+    allocate_class_names,
+    class_flower_aliases,
+    class_team_labels,
+    class_team_names,
     code_digest,
     distribution_mark,
     generate_access_code,
     record_uses_access_code,
+    team_sizes,
 )
 
 
 DEFAULT_CLASSES = ("1반", "2반", "3반", "4반", "5반")
+LEAD_TEACHER_EMAIL = "baekkeejin0508@gmail.com"
 _firebase_app_init_lock = Lock()
 ALLOWED_UPLOAD_TYPES = {
     "application/pdf": 20 * 1024 * 1024,
@@ -350,19 +354,102 @@ class FirebaseBackend:
             total = int(counter.get("issued", 0)) + count
             if total > MAX_CODES_PER_CLASS:
                 raise ValueError(f"학급별로 최대 {MAX_CODES_PER_CLASS}명까지 발급할 수 있습니다. 남은 수를 확인해 주세요.")
+            candidates = self._available_alias_refs(class_id, transaction)
             result = []
-            for uid, code in credentials:
+            for (uid, code), (alias, alias_ref) in zip(credentials, candidates, strict=False):
                 transaction.create(access_collection.document(uid), {
                     "class_id": class_id,
                     "code_hash": code_digest(code),
                     "issued_at": now,
                     "expires_at": access_expiration(now),
+                    "alias": alias,
                 })
+                transaction.create(alias_ref, {"class_id": class_id, "alias": alias, "uid": uid})
                 result.append({"학급": class_id, "배부 표식": distribution_mark(uid), "접속코드": code})
+            if len(result) != count:
+                raise ValueError("이 학급에 배정 가능한 꽃 별명이 부족합니다.")
             transaction.set(counter_ref, {"issued": total})
             return result
 
         return issue(self.db.transaction())
+
+    def _available_alias_refs(self, class_id, transaction):
+        collection = self.db.collection("student_aliases")
+        pool = class_flower_aliases(self.settings.class_ids, class_id)
+        refs = {alias: collection.document(f"{class_id}_{alias}") for alias in pool}
+        occupied = {doc.id for doc in self.db.get_all(list(refs.values()), transaction=transaction) if doc.exists}
+        return [(alias, ref) for alias, ref in refs.items() if ref.id not in occupied]
+
+    def normalize_student_aliases(self, teacher: AppIdentity) -> int:
+        """Assign globally distinct names without replacing codes, student IDs or team keys."""
+        require_role(teacher, "teacher")
+        if self.settings.student_login_mode != "access_code":
+            raise ValueError("개별코드 방식에서 꽃 별명을 정리할 수 있습니다.")
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        @self._firestore.transactional
+        def normalize(transaction):
+            access = self.db.collection("student_access")
+            users = self.db.collection("users")
+            aliases = self.db.collection("student_aliases")
+            planned = []
+            for class_id in self.settings.class_ids:
+                query = access.where(filter=FieldFilter("class_id", "==", class_id))
+                credentials = {doc.id: doc for doc in query.stream(transaction=transaction)}
+                pool = class_flower_aliases(self.settings.class_ids, class_id)
+                current = {uid: doc.to_dict().get("alias") for uid, doc in credentials.items()}
+                names = allocate_class_names(current, pool)
+                changed = {uid: alias for uid, alias in names.items() if alias != current[uid]}
+                if not changed:
+                    continue
+                profiles = {doc.id: doc for doc in self.db.get_all(
+                    [users.document(uid) for uid in changed], transaction=transaction,
+                ) if doc.exists}
+                team_ref = self._class_teams_document(class_id, "access_code")
+                teams = (team_ref.get(transaction=transaction).to_dict() or {}).get("teams", {})
+                planned.append((class_id, credentials, changed, profiles, team_ref, teams))
+
+            count = 0
+            for class_id, credentials, changed, profiles, team_ref, teams in planned:
+                for uid, alias in changed.items():
+                    transaction.update(credentials[uid].reference, {"alias": alias})
+                    transaction.set(aliases.document(f"{class_id}_{alias}"), {
+                        "class_id": class_id, "alias": alias, "uid": uid,
+                    })
+                    if uid in profiles:
+                        transaction.update(profiles[uid].reference, {"display_name": alias})
+                for team in teams.values():
+                    roster = dict(zip(team["member_uids"], team["aliases"]))
+                    team["aliases"] = [changed.get(uid, roster.get(uid, "")) for uid in team["member_uids"]]
+                if teams:
+                    transaction.update(team_ref, {"teams": teams})
+                count += len(changed)
+            return count
+
+        return normalize(self.db.transaction())
+
+    def assign_pending_aliases(self, teacher: AppIdentity, class_id: str) -> int:
+        require_role(teacher, "teacher")
+        if self.settings.student_login_mode != "access_code" or class_id not in self.settings.class_ids:
+            raise ValueError("개별코드를 사용할 학급을 확인해 주세요.")
+        pending = [row["uid"] for row in self.list_access_roster(teacher)
+                   if row["class_id"] == class_id and not row.get("alias")]
+        if not pending:
+            return 0
+
+        @self._firestore.transactional
+        def assign(transaction):
+            now = datetime.now(timezone.utc)
+            refs = [self.db.collection("student_access").document(uid) for uid in pending]
+            eligible = [doc for doc in self.db.get_all(refs, transaction=transaction)
+                        if doc.exists and not doc.to_dict().get("alias") and doc.to_dict()["expires_at"] > now]
+            candidates = self._available_alias_refs(class_id, transaction)[:len(eligible)]
+            for doc, (alias, ref) in zip(eligible, candidates, strict=True):
+                transaction.create(ref, {"class_id": class_id, "alias": alias, "uid": doc.id})
+                transaction.update(doc.reference, {"alias": alias})
+            return len(eligible)
+
+        return assign(self.db.transaction())
 
     def find_student_access(self, code_hash: str) -> tuple[str, dict[str, Any]] | None:
         from google.cloud.firestore_v1.base_query import FieldFilter
@@ -420,8 +507,6 @@ class FirebaseBackend:
         return reissue(self.db.transaction())
 
     def claim_student_alias(self, uid: str, code_hash: str, alias: str) -> bool:
-        if alias not in FLOWER_ALIASES:
-            raise ValueError("목록에서 꽃 별명을 선택해 주세요.")
         if not self.verify_student_access(uid, code_hash):
             raise AuthorizationError("접속코드를 다시 입력해 주세요.")
         credential_ref = self.db.collection("student_access").document(uid)
@@ -435,6 +520,8 @@ class FirebaseBackend:
             if credential.get("alias"):
                 return credential["alias"] == alias
             class_id = credential["class_id"]
+            if alias not in class_flower_aliases(self.settings.class_ids, class_id):
+                raise ValueError("이 학급의 목록에서 꽃 별명을 선택해 주세요.")
             alias_ref = self.db.collection("student_aliases").document(f"{class_id}_{alias}")
             if alias_ref.get(transaction=transaction).exists:
                 return False
@@ -462,7 +549,7 @@ class FirebaseBackend:
         if credential is None:
             raise AuthorizationError("접속코드를 다시 입력해 주세요.")
         occupied = set(self._class_aliases(credential["class_id"]))
-        return [alias for alias in FLOWER_ALIASES if alias not in occupied]
+        return [alias for alias in class_flower_aliases(self.settings.class_ids, credential["class_id"]) if alias not in occupied]
 
     def _class_teams_document(self, class_id: str, login_mode: str):
         collection = "student_teams" if login_mode == "access_code" else "student_teams_google"
@@ -473,14 +560,54 @@ class FirebaseBackend:
         ref = self._class_teams_document(class_id, self.settings.student_login_mode)
         return (ref.get().to_dict() or {}).get("teams", {})
 
+    def arrange_class_teams(self, teacher: AppIdentity, class_id: str) -> tuple[int, int]:
+        require_role(teacher, "teacher")
+        if class_id not in self.settings.class_ids:
+            raise ValueError("등록된 학급을 선택해 주세요.")
+        code_mode = self.settings.student_login_mode == "access_code"
+        ref = self._class_teams_document(class_id, self.settings.student_login_mode)
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        @self._firestore.transactional
+        def arrange(transaction):
+            teams = (ref.get(transaction=transaction).to_dict() or {}).get("teams", {})
+            assigned = {uid for team in teams.values() for uid in team["member_uids"]}
+            query = self.db.collection("users").where(filter=FieldFilter("class_id", "==", class_id))
+            students = [(doc.id, doc.to_dict()) for doc in query.stream(transaction=transaction)
+                        if doc.id not in assigned]
+            if code_mode and students:
+                refs = [self.db.collection("student_access").document(uid) for uid, _ in students]
+                now = datetime.now(timezone.utc)
+                active = {doc.id for doc in self.db.get_all(refs, transaction=transaction)
+                          if doc.exists and doc.to_dict()["expires_at"] > now}
+                students = [(uid, row) for uid, row in students if uid in active]
+            eligible = sorted((row["display_name"], uid) for uid, row in students
+                              if row.get("role") == "student" and row.get("display_name")
+                              and record_uses_access_code(row) == code_mode
+                              and (code_mode or row.get("student_number")))
+            sizes = team_sizes(len(eligible))
+            assigned_names = set(class_team_labels(self.settings.class_ids, class_id, teams).values())
+            names = [name for name in class_team_names(self.settings.class_ids, class_id) if name not in assigned_names]
+            if len(names) < len(sizes):
+                raise ValueError("사용할 수 있는 모둠 이름이 부족합니다.")
+            start = 0
+            for name, size in zip(names, sizes):
+                members = eligible[start:start + size]
+                teams[name] = {"name": name, "member_uids": [uid for _, uid in members],
+                               "aliases": [alias for alias, _ in members]}
+                start += size
+            if sizes:
+                transaction.set(ref, {"teams": teams})
+            return len(sizes), len(eligible) - start
+
+        return arrange(self.db.transaction())
+
     def save_class_team(self, teacher: AppIdentity, class_id: str, name: str, member_uids: list[str]) -> None:
         require_role(teacher, "teacher")
         if class_id not in self.settings.class_ids:
             raise ValueError("등록된 학급을 선택해 주세요.")
-        if name not in TEAM_NAMES:
-            raise ValueError("목록에서 모둠 이름을 선택해 주세요.")
-        if not 2 <= len(member_uids) <= 6 or len(member_uids) != len(set(member_uids)):
-            raise ValueError("모둠원은 서로 다른 학생 2~6명으로 지정해 주세요.")
+        if not 4 <= len(member_uids) <= 6 or len(member_uids) != len(set(member_uids)):
+            raise ValueError("모둠원은 서로 다른 학생 4~6명으로 지정해 주세요.")
         code_mode = self.settings.student_login_mode == "access_code"
         uid_pattern = r"[0-9a-f]{32}" if code_mode else r"[A-Za-z0-9_-]{1,128}"
         if not all(re.fullmatch(uid_pattern, uid) for uid in member_uids):
@@ -492,6 +619,11 @@ class FirebaseBackend:
         @self._firestore.transactional
         def save(transaction):
             teams = (team_ref.get(transaction=transaction).to_dict() or {}).get("teams", {})
+            if name not in teams:
+                available = set(class_team_names(self.settings.class_ids, class_id))
+                available.difference_update(class_team_labels(self.settings.class_ids, class_id, teams).values())
+                if name not in available:
+                    raise ValueError("이 학급에서 아직 사용하지 않은 모둠 이름을 선택해 주세요.")
             for existing_name, existing in teams.items():
                 if existing_name != name and set(member_uids).intersection(existing["member_uids"]):
                     raise ValueError(f"이미 {existing_name} 모둠에 속한 학생이 있습니다. 기존 모둠 편성을 먼저 확인해 주세요.")
@@ -521,7 +653,11 @@ class FirebaseBackend:
         login_mode = "access_code" if identity.uses_access_code else "google"
         ref = self._class_teams_document(identity.class_id, login_mode)
         teams = (ref.get().to_dict() or {}).get("teams", {})
-        return next((team for team in teams.values() if identity.uid in team["member_uids"]), None)
+        labels = class_team_labels(self.settings.class_ids, identity.class_id, teams)
+        return next((
+            {**team, "team_key": name, "name": labels[name]}
+            for name, team in teams.items() if identity.uid in team["member_uids"]
+        ), None)
 
     def _team_final_document(self, identity: AppIdentity, unit_name: str, team_name: str):
         fields = ["final_simulation", identity.class_id, unit_name, team_name]
@@ -539,6 +675,104 @@ class FirebaseBackend:
             return doc.id
         return None
 
+    def _team_draft_document(self, identity, unit_name, team):
+        final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
+        return self.db.collection("team_simulation_drafts").document(final.id)
+
+    def _team_plan_document(self, identity, unit_name, team):
+        draft = self._team_draft_document(identity, unit_name, team)
+        members = json.dumps(sorted(team["member_uids"]))
+        key = hashlib.sha256(f"{draft.id}:{members}".encode()).hexdigest()[:32]
+        return self.db.collection("team_simulation_plans").document(key)
+
+    def get_team_simulation_plan(self, identity: AppIdentity, unit_name: str) -> dict:
+        team = self.get_student_team(identity)
+        if not team:
+            return {}
+        return self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
+
+    def confirm_team_representative(self, identity, unit_name, representative_uid):
+        team = self.get_student_team(identity)
+        if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
+            raise ValueError("현재 모둠원 중 한 명을 대표로 선택해 주세요.")
+        ref = self._team_plan_document(identity, unit_name, team)
+
+        @self._firestore.transactional
+        def confirm(transaction):
+            plan = ref.get(transaction=transaction).to_dict()
+            if not plan:
+                transaction.create(ref, {"representative_uid": representative_uid})
+            elif plan["representative_uid"] != representative_uid:
+                raise ValueError("모둠대표가 이미 확정되었습니다. 모둠 기록을 다시 확인해 주세요.")
+
+        confirm(self.db.transaction())
+
+    def choose_team_simulation_scenario(self, identity, unit_name, candidate):
+        from rag_pbl_single_agent import ScenarioCandidate
+
+        scenario = ScenarioCandidate.model_validate(candidate).model_dump(mode="json")
+        team = self.get_student_team(identity)
+        if not team:
+            raise PermissionError("모둠에 배정된 학생만 참여할 수 있습니다.")
+        ref = self._team_plan_document(identity, unit_name, team)
+
+        @self._firestore.transactional
+        def choose(transaction):
+            plan = ref.get(transaction=transaction).to_dict() or {}
+            if plan.get("representative_uid") != identity.uid:
+                raise PermissionError("확정된 모둠대표만 모둠 상황을 선택할 수 있습니다.")
+            if plan.get("scenario"):
+                if plan["scenario"] != scenario:
+                    raise ValueError("모둠 상황이 이미 확정되었습니다.")
+                return
+            transaction.update(ref, {"scenario": scenario})
+
+        choose(self.db.transaction())
+
+    def get_team_draft(self, identity: AppIdentity, unit_name: str):
+        team = self.get_student_team(identity)
+        if team:
+            draft = self._team_draft_document(identity, unit_name, team).get().to_dict()
+            if draft and draft.get("member_uids") == team["member_uids"]:
+                return draft
+        return None
+
+    def save_team_draft(self, identity, unit_name, answer, audio, representative_uid):
+        team = self.get_student_team(identity)
+        if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
+            raise ValueError("4~6명 모둠에서 대표자를 선택해 주세요.")
+        plan = self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
+        if plan.get("representative_uid") != representative_uid or not plan.get("scenario"):
+            raise ValueError("먼저 모둠대표와 공통 실습 상황을 확정해 주세요.")
+        title = plan["scenario"]["title"]
+        if not answer.strip():
+            raise ValueError("모둠 최종 답안을 작성해 주세요.")
+        filename, content_type, data = audio
+        content_type = normalize_upload_type(filename, content_type)
+        error = validate_upload(filename, content_type, len(data))
+        if error or not content_type.startswith("audio/"):
+            raise ValueError(error or "모둠 음성 파일을 첨부해 주세요.")
+        ref = self._team_draft_document(identity, unit_name, team)
+        blob = self.bucket.blob(f"team-drafts/{ref.id}/{uuid.uuid4().hex}")
+        blob.upload_from_string(data, content_type=content_type)
+        try:
+            ref.create({"member_uids": team["member_uids"], "representative_uid": representative_uid,
+                        "answer": answer.strip()[:5000], "title": title[:200],
+                        "audio_path": blob.name, "audio_name": filename, "audio_type": content_type})
+        except Exception:
+            blob.delete()
+            raise
+
+    def submit_team_draft(self, identity, unit_name):
+        draft = self.get_team_draft(identity, unit_name)
+        if not draft or draft["representative_uid"] != identity.uid:
+            raise PermissionError("선택된 모둠대표만 교사에게 제출할 수 있습니다.")
+        blob = self.bucket.blob(draft["audio_path"])
+        return self.create_submission(identity, {
+            "activity": "final_simulation", "unit_name": unit_name, "simulation_title": draft["title"],
+            "submission_type": "팀", "reflection": draft["answer"],
+        }, [(draft["audio_name"], draft["audio_type"], blob.download_as_bytes())])
+
     def upsert_user_profile(self, identity: AppIdentity, profile: Mapping[str, Any]) -> None:
         require_role(identity, "student", "teacher", owner_uid=identity.uid)
         allowed = {
@@ -551,6 +785,15 @@ class FirebaseBackend:
             "updated_at": self._firestore.SERVER_TIMESTAMP,
         }
         self.db.collection("users").document(identity.uid).set(allowed, merge=True)
+
+    def register_code_student_profile(self, identity: AppIdentity) -> None:
+        require_role(identity, "student")
+        if not identity.uses_access_code:
+            raise PermissionError("접속코드 학생만 등록할 수 있습니다.")
+        self.db.collection("users").document(identity.uid).set({
+            "uid": identity.uid, "display_name": identity.name, "class_id": identity.class_id,
+            "role": "student", "login_method": "access_code",
+        }, merge=True)
 
     def _learning_document(self, identity: AppIdentity, unit: str):
         unit_key = hashlib.sha256(unit.encode("utf-8")).hexdigest()[:20]
@@ -604,15 +847,26 @@ class FirebaseBackend:
             raise ValueError("최종 제출에는 모둠명, 팀 답안과 음성 파일이 필요합니다.")
         unit_name = str(metadata.get("unit_name", ""))[:200]
         shared_final = bool(team and final_simulation)
+        individual_missions = metadata.get("activity") == "individual_missions"
         attempt_id = uuid.uuid4().hex
         if shared_final:
-            doc = self._team_final_document(identity, unit_name, team_name)
+            team_key = team.get("team_key", team_name)
+            doc = self._team_final_document(identity, unit_name, team_key)
             submission_id = doc.id
             previous = doc.get().to_dict()
             if previous:
                 if identity.uid in previous.get("team_member_uids", []):
                     return submission_id
                 raise ValueError("이 모둠의 해당 단원 제출이 이미 있습니다. 교사에게 확인해 주세요.")
+            draft = self.get_team_draft(identity, unit_name)
+            if not draft or draft["representative_uid"] != identity.uid or draft["answer"] != reflection:
+                raise PermissionError("선택된 모둠대표만 확정한 답안을 제출할 수 있습니다.")
+            storage_id = f"{submission_id}/{attempt_id}"
+        elif individual_missions:
+            submission_id = hashlib.sha256(f"individual_missions:{identity.uid}:{unit_name}".encode()).hexdigest()[:32]
+            doc = self.db.collection("submissions").document(submission_id)
+            if doc.get().exists:
+                return submission_id
             storage_id = f"{submission_id}/{attempt_id}"
         else:
             submission_id = storage_id = attempt_id
@@ -656,7 +910,7 @@ class FirebaseBackend:
             "team_members": team_members[:500],
             "team_name": team_name[:80],
             "simulation_title": str(metadata.get("simulation_title", ""))[:200],
-            "activity": "final_simulation" if final_simulation else "attachment",
+            "activity": "final_simulation" if final_simulation else "individual_missions" if individual_missions else "attachment",
             "reflection": reflection[:5000],
             "status": "submitted",
             "files": stored_files,
@@ -671,14 +925,14 @@ class FirebaseBackend:
             payload.update(student_email=identity.email, student_number=identity.student_number)
         if team:
             payload["team_member_uids"] = team["member_uids"]
-        if shared_final:
+        if shared_final or individual_missions:
             from google.api_core.exceptions import AlreadyExists
 
             try:
                 doc.create(payload)
             except AlreadyExists:
                 discard_uploads()
-                if self.get_team_final_receipt(identity, unit_name, team_name) is None:
+                if shared_final and self.get_team_final_receipt(identity, unit_name, team_key) is None:
                     raise ValueError("이 모둠의 해당 단원 제출이 이미 있습니다. 교사에게 확인해 주세요.")
         else:
             doc.set(payload)
@@ -716,20 +970,28 @@ class FirebaseBackend:
         if status not in {"reviewing", "revision_requested", "evaluated"}:
             raise ValueError("허용되지 않은 평가 상태입니다.")
         reference = self.db.collection("submissions").document(submission_id)
-        rubric_details = None
-        if rubric_scores is not None:
-            saved = reference.get().to_dict()
+        is_lead = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
+        if status == "evaluated" and not is_lead:
+            raise PermissionError("대표교사만 최종 점수를 반영할 수 있습니다.")
+
+        @self._firestore.transactional
+        def save(transaction):
+            saved = reference.get(transaction=transaction).to_dict()
             if not saved:
                 raise ValueError("평가할 제출물을 찾을 수 없습니다.")
-            rubric_id = rubric_for_submission(saved)
-            scores = validate_rubric_scores(rubric_id, rubric_scores)
-            score = sum(scores.values())
-            rubric_details = {"id": rubric_id, "scores": scores}
-        if not 0 <= score <= 100:
-            raise ValueError("평가 점수는 0~100점이어야 합니다.")
-        reference.update(
-            {
-                "rubric_score": int(score),
+            if saved.get("status") == "evaluated" and not is_lead:
+                raise PermissionError("확정된 평가는 대표교사만 수정할 수 있습니다.")
+            total = score
+            rubric_details = None
+            if rubric_scores is not None:
+                rubric_id = rubric_for_submission(saved)
+                scores = validate_rubric_scores(rubric_id, rubric_scores)
+                total = sum(scores.values())
+                rubric_details = {"id": rubric_id, "scores": scores}
+            if not 0 <= total <= 100:
+                raise ValueError("평가 점수는 0~100점이어야 합니다.")
+            transaction.update(reference, {
+                "rubric_score": int(total),
                 "rubric_details": rubric_details,
                 "teacher_feedback": feedback.strip()[:5000],
                 "status": status,
@@ -738,8 +1000,9 @@ class FirebaseBackend:
                 "teacher_email": identity.email,
                 "evaluated_at": self._firestore.SERVER_TIMESTAMP,
                 "updated_at": self._firestore.SERVER_TIMESTAMP,
-            }
-        )
+            })
+
+        save(self.db.transaction())
 
     def signed_download_url(self, identity: AppIdentity, storage_path: str) -> str:
         require_role(identity, "teacher")
@@ -884,6 +1147,14 @@ def require_authenticated_identity(settings: FirebaseSettings) -> AppIdentity | 
                     uid=uid, email="", name=credential["alias"], role="student",
                     class_id=credential["class_id"], login_method="access_code",
                 )
+                profile_key = (uid, identity.name)
+                if st.session_state.get("hq_code_registered_uid") != profile_key:
+                    try:
+                        backend.register_code_student_profile(identity)
+                    except Exception:
+                        st.error("학생의 접속 기록을 등록하지 못했습니다. 다시 접속해 주세요.")
+                        st.stop()
+                    st.session_state["hq_code_registered_uid"] = profile_key
                 st.session_state["hq_identity"] = identity.as_dict()
                 st.session_state["hq_student_label"] = identity.name
                 return identity

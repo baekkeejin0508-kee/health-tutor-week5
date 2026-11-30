@@ -11,6 +11,7 @@ from firebase_integration import (
     validate_upload,
 )
 from submission_sample import alias_worksheet, sample_workbook
+from student_access import team_display_name
 
 
 st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon="📤", layout="wide")
@@ -40,7 +41,10 @@ def show_receipts(focused_id: str = "") -> None:
             if item.get("activity") == "final_simulation":
                 st.badge("모의상황실습 최종 제출", color="green")
             if item.get("team_name"):
-                st.text(f"{item['team_name']} · {item.get('team_members', '')}")
+                name = item["team_name"]
+                if item.get("class_id") in settings.class_ids:
+                    name = team_display_name(settings.class_ids, item["class_id"], name)
+                st.text(f"{name} · {item.get('team_members', '')}")
             if item.get("reflection") and (focused_id or item.get("team_member_uids")):
                 with st.expander("모둠이 제출한 답안" if item.get("team_name") else "내가 제출한 답안",
                                  expanded=bool(focused_id)):
@@ -52,8 +56,8 @@ def show_receipts(focused_id: str = "") -> None:
                           on_click=lambda receipt=submission_id: st.session_state.update(hq_receipt_focus=receipt))
             for attached in item.get("files", []):
                 st.text(attached.get("name", "첨부 파일"))
-            if item.get("rubric_score") is not None:
-                st.caption(f"루브릭 점수 {item['rubric_score']}/100")
+            if item.get("status") == "evaluated" and item.get("rubric_score") is not None:
+                st.caption(f"확정 점수 {item['rubric_score']}/100")
             st.caption(f"교사 피드백: {item.get('teacher_feedback') or '아직 등록되지 않았습니다.'}")
     if not records and not focused_id:
         st.caption("아직 Firebase에 저장된 제출 기록이 없습니다.")

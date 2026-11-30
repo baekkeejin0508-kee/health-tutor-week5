@@ -9,12 +9,17 @@ from firebase_integration import (
     AuthorizationError,
     FirebaseBackend,
     FirebaseSettings,
+    LEAD_TEACHER_EMAIL,
     resolve_role,
     require_role,
     safe_storage_name,
     validate_upload,
 )
-from student_access import FLOWER_ALIASES, access_expiration, code_digest, distribution_mark, generate_access_code
+from student_access import (
+    FLOWER_ALIASES, access_expiration, class_flower_aliases, class_team_labels, class_team_names,
+    code_digest, distribution_mark, generate_access_code,
+    team_display_name, team_sizes,
+)
 
 
 class FirebaseAuthorizationTest(unittest.TestCase):
@@ -29,7 +34,7 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         )
         self.teacher = AppIdentity(
             uid="teacher-a",
-            email="teacher@example.com",
+            email=LEAD_TEACHER_EMAIL,
             name="교사A",
             role="teacher",
         )
@@ -57,7 +62,7 @@ class FirebaseAuthorizationTest(unittest.TestCase):
 
     def test_student_attachment_and_team_submission_reach_teacher_dashboard(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)
-        backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time")
+        backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time", transactional=lambda callback: callback)
         backend.bucket = Mock()
         backend.bucket.name = "test-bucket"
         backend.db = Mock()
@@ -88,11 +93,17 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         self.assertEqual(backend.list_teacher_dashboard(self.teacher)["submissions"], [record])
         with self.assertRaises(AuthorizationError):
             backend.save_teacher_feedback(self.student, submission_id, 90, "평가", "evaluated")
+        document.get.return_value.to_dict.return_value = record
         backend.save_teacher_feedback(self.teacher, submission_id, 90, "평가", "evaluated")
-        self.assertEqual(document.update.call_args.args[0]["teacher_feedback"], "평가")
+        saved_evaluation = backend.db.transaction.return_value.update.call_args.args[1]
+        self.assertEqual(saved_evaluation["teacher_feedback"], "평가")
+        self.assertEqual(saved_evaluation["teacher_uid"], self.teacher.uid)
+        self.assertEqual(saved_evaluation["teacher_name"], self.teacher.name)
+        self.assertEqual(saved_evaluation["teacher_email"], self.teacher.email)
         backend.get_student_team = Mock(return_value={
             "name": "햇살", "member_uids": [self.student.uid, "google-student-b"], "aliases": ["학생A", "학생B"],
         })
+        backend.get_team_draft = Mock(return_value={"representative_uid": self.student.uid, "answer": "모둠 결론"})
         document.get.return_value.to_dict.return_value = None
         backend.create_submission(self.student, {
             "activity": "final_simulation", "submission_type": "팀", "reflection": "모둠 결론",
@@ -129,6 +140,7 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         transaction = backend.db.transaction.return_value
         reference = backend.db.collection.return_value.document.return_value
         reference.get.return_value.to_dict.return_value = {"issued": 5}
+        backend.db.get_all.return_value = []
 
         with self.assertRaises(AuthorizationError):
             backend.issue_student_access_codes(self.student, "1반", 2)
@@ -136,7 +148,8 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         issued_uid = backend.db.collection.return_value.document.call_args.args[0]
         self.assertEqual(len({row["배부 표식"] for row in issued}), 2)
         self.assertEqual(issued[-1]["배부 표식"], distribution_mark(issued_uid))
-        saved = transaction.create.call_args_list[-1].args[1]
+        saved = transaction.create.call_args_list[-2].args[1]
+        self.assertEqual(saved["alias"], "장미")
         self.assertNotIn("access_number", saved)
         self.assertEqual(saved["code_hash"], code_digest(issued[-1]["접속코드"]))
         self.assertNotIn(issued[-1]["접속코드"], str(saved))
@@ -230,7 +243,7 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         self.assertEqual(saved["teams"]["햇살"]["aliases"], ["백합", "장미", "라벤더", "수국"])
         ref.get.return_value.to_dict.return_value = saved
         with self.assertRaisesRegex(ValueError, "이미 햇살"):
-            backend.save_class_team(self.teacher, "1반", "구름", [members[0], "e" * 32])
+            backend.save_class_team(self.teacher, "1반", "구름", [members[0], *[letter * 32 for letter in "ef0"]])
         outsider = AppIdentity("e" * 32, "", "민들레", "student", "1반", access_number="1반-005")
         self.assertIsNone(backend.get_student_team(outsider))
 
@@ -239,7 +252,7 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         backend.settings = FirebaseSettings(student_login_mode="google")
         backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
         backend.db = Mock()
-        member_ids = ["1000001", "1000002"]
+        member_ids = [f"100000{i}" for i in range(1, 5)]
         backend.db.get_all.return_value = [
             SimpleNamespace(id=uid, to_dict=lambda i=i: {
                 "display_name": f"학생{i}", "student_number": f"2010{i}", "class_id": "1반", "role": "student",
@@ -252,7 +265,38 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         self.assertEqual(backend.db.collection.call_args_list[0].args, ("student_teams_google",))
         self.assertEqual(backend.db.collection.call_args_list[1].args, ("users",))
         saved = backend.db.transaction.return_value.set.call_args.args[1]
-        self.assertEqual(saved["teams"]["햇살"]["aliases"], ["학생1", "학생2"])
+        self.assertEqual(saved["teams"]["햇살"]["aliases"], ["학생1", "학생2", "학생3", "학생4"])
+
+    def test_only_confirmed_representative_can_lock_one_scenario(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
+        backend.db = Mock()
+        member_ids = ["student-a", "student-b", "student-c", "student-d"]
+        backend.get_student_team = Mock(return_value={"member_uids": member_ids})
+        ref = Mock()
+        backend._team_plan_document = Mock(return_value=ref)
+        teammate = AppIdentity("student-b", "", "장미", "student", "1반")
+        candidate = {
+            "id": "A", "title": "상황 A", "hospital_situation": "연습 상황",
+            "why_this_fits": "학습 단원", "concepts_to_use": [], "clinical_clues": [],
+            "pbl_task": "근거 설명", "evidence_summary": "안전 원칙",
+        }
+        ref.get.return_value.to_dict.return_value = None
+        with self.assertRaises(ValueError):
+            backend.confirm_team_representative(self.student, "감염관리", "outsider")
+        backend.confirm_team_representative(self.student, "감염관리", teammate.uid)
+        transaction = backend.db.transaction.return_value
+        transaction.create.assert_called_once_with(ref, {"representative_uid": teammate.uid})
+        ref.get.return_value.to_dict.return_value = {"representative_uid": teammate.uid}
+        with self.assertRaises(ValueError):
+            backend.confirm_team_representative(self.student, "감염관리", self.student.uid)
+        with self.assertRaises(PermissionError):
+            backend.choose_team_simulation_scenario(self.student, "감염관리", candidate)
+        backend.choose_team_simulation_scenario(teammate, "감염관리", candidate)
+        ref.get.return_value.to_dict.return_value["scenario"] = candidate
+        with self.assertRaises(ValueError):
+            backend.choose_team_simulation_scenario(teammate, "감염관리", {**candidate, "id": "B"})
+        transaction.update.assert_called_once_with(ref, {"scenario": candidate})
 
     def test_team_final_is_created_once_and_shared_with_submitting_team(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)
@@ -269,8 +313,11 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         doc.id = "d" * 32
         doc.get.return_value.to_dict.return_value = None
         fields = {"activity": "final_simulation", "unit_name": "감염관리", "submission_type": "팀", "reflection": "공동 답안"}
+        backend.get_team_draft = Mock(return_value={"representative_uid": lily.uid, "answer": fields["reflection"]})
         with self.assertRaises(ValueError):
             backend.create_submission(lily, fields, [])
+        with self.assertRaises(PermissionError):
+            backend.create_submission(rose, fields, [("recording.wav", "audio/wav", b"test audio")])
         receipt = backend.create_submission(lily, fields, [("recording.wav", "audio/wav", b"test audio")])
         record = doc.create.call_args.args[0]
         self.assertEqual(record["team_name"], "햇살")
@@ -284,20 +331,76 @@ class FirebaseAuthorizationTest(unittest.TestCase):
 
     def test_rubric_saves_item_scores_and_calculates_total_on_server(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)
-        backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time")
+        backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time", transactional=lambda callback: callback)
         backend.db = Mock()
         doc = backend.db.collection.return_value.document.return_value
         doc.get.return_value.to_dict.return_value = {"activity": "final_simulation", "submission_type": "팀"}
         scores = {"concept": 25, "safety": 20, "collaboration": 15, "communication": 10}
+        assistant_teacher = AppIdentity("additional-teacher", "other@example.com", "교사B", "teacher")
+        with self.assertRaises(PermissionError):
+            backend.save_teacher_feedback(assistant_teacher, "team", 100, "확인", "evaluated", rubric_scores=scores)
         with self.assertRaises(ValueError):
             backend.save_teacher_feedback(self.teacher, "team", 100, "확인", "evaluated",
                                           rubric_scores={**scores, "communication": 24})
-        doc.update.assert_not_called()
+        transaction = backend.db.transaction.return_value
+        transaction.update.assert_not_called()
         backend.save_teacher_feedback(self.teacher, "team", 100, "확인", "evaluated", rubric_scores=scores)
-        saved = doc.update.call_args.args[0]
+        saved = transaction.update.call_args.args[1]
         self.assertEqual(saved["rubric_score"], 70)
         self.assertEqual(saved["rubric_details"], {"id": "team_simulation_v1", "scores": scores})
         self.assertEqual(saved["teacher_feedback"], "확인")
+        doc.get.return_value.to_dict.return_value = {"status": "evaluated"}
+        with self.assertRaises(PermissionError):
+            backend.save_teacher_feedback(assistant_teacher, "team", 80, "", "reviewing")
+
+    def test_class_team_names_and_group_sizes(self):
+        class_ids = FirebaseSettings().class_ids
+        names = [name for class_id in class_ids for name in class_team_names(class_ids, class_id)]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(team_display_name(class_ids, "5반", "햇살"), "5반 햇살")
+        first = class_team_labels(class_ids, "1반", {"햇살": {}})
+        fifth = class_team_labels(class_ids, "5반", {"햇살": {}, "북극성": {}})
+        self.assertEqual(first["햇살"], "햇살")
+        self.assertEqual(fifth["햇살"], "초승달")
+        self.assertTrue(set(first.values()).isdisjoint(fifth.values()))
+        for count, expected in {3: [], 4: [4], 6: [6], 7: [6], 9: [5, 4], 20: [4] * 5}.items():
+            self.assertEqual(team_sizes(count), expected)
+
+    def test_all_five_classes_have_one_hundred_unique_flower_aliases(self):
+        classes = FirebaseSettings().class_ids
+        pools = [class_flower_aliases(classes, class_id) for class_id in classes]
+        self.assertEqual([len(pool) for pool in pools], [20] * 5)
+        self.assertEqual(len({alias for pool in pools for alias in pool}), 100)
+        self.assertIn("튤립", pools[0])
+        self.assertNotIn("튤립", pools[1])
+        self.assertEqual(class_flower_aliases(("2반",), "2반"), pools[1])
+
+    def test_legacy_duplicate_alias_is_replaced_without_reissuing_code(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.settings = FirebaseSettings(student_login_mode="access_code", class_ids=("1반", "2반"))
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
+        backend.db = Mock()
+        refs = {name: Mock(name=name) for name in ("student_access", "student_aliases", "users", "student_teams")}
+        backend.db.collection.side_effect = refs.__getitem__
+        first = SimpleNamespace(id="a" * 32, reference=Mock(), to_dict=lambda: {"alias": "튤립"})
+        second = SimpleNamespace(id="b" * 32, reference=Mock(), to_dict=lambda: {"alias": "튤립"})
+        user = SimpleNamespace(id=second.id, reference=Mock(), exists=True)
+        refs["student_access"].where.side_effect = lambda filter: SimpleNamespace(
+            stream=lambda transaction: [first] if filter.value == "1반" else [second],
+        )
+        team_ref = refs["student_teams"].document.return_value
+        team_ref.get.return_value.to_dict.return_value = {
+            "teams": {"햇살": {"member_uids": [second.id], "aliases": ["튤립"]}},
+        }
+        backend.db.get_all.return_value = [user]
+        self.assertEqual(backend.normalize_student_aliases(self.teacher), 1)
+        transaction = backend.db.transaction.return_value
+        transaction.update.assert_any_call(second.reference, {"alias": "수국"})
+        transaction.update.assert_any_call(user.reference, {"display_name": "수국"})
+        transaction.update.assert_any_call(team_ref, {
+            "teams": {"햇살": {"member_uids": [second.id], "aliases": ["수국"]}},
+        })
+        self.assertTrue(all(call.args[0] != first.reference for call in transaction.update.call_args_list))
 
     def test_rules_are_deny_by_default(self):
         for path in ("firestore.rules", "storage.rules"):

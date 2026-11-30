@@ -10,6 +10,22 @@ from firebase_integration import (
     sign_out_student_code,
 )
 from quest_engine import get_current_scenario_data, init_quest_state, simulation_ready
+from quest_data import UNIT_CATALOG
+
+
+def open_simulation() -> None:
+    if not st.session_state.get("hq_firebase_mode"):
+        unit = st.session_state["hq_selected_unit"]
+        if st.session_state.get("ragpbl_last_unit") != unit:
+            for key in list(st.session_state):
+                if key.startswith("ragpbl_"):
+                    st.session_state.pop(key)
+            st.session_state["ragpbl_discovery"] = None
+            st.session_state["ragpbl_last_unit"] = unit
+        st.session_state["ragpbl_unit"] = unit
+        st.session_state["ragpbl_subject"] = UNIT_CATALOG[unit].get("subject", "보건간호")
+    st.session_state["ragpbl_entry_source"] = "mission_room"
+    st.switch_page("app_rag_pbl.py")
 
 
 def run_integrated_app(*, firebase_required: bool = False, student_login_mode: str | None = None) -> None:
@@ -77,6 +93,9 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
         )
 
     navigation = st.navigation(pages, position="top")
+    if st.session_state.pop("hq_open_simulation", False) and simulation_ready(get_current_scenario_data()):
+        if not st.session_state.get("hq_firebase_sync_error"):
+            open_simulation()
     navigation.run()
     persist_current_learning_state(firebase_settings, identity)
     if st.session_state.get("hq_firebase_sync_error"):

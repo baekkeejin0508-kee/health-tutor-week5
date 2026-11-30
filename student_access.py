@@ -25,8 +25,71 @@ CODE_PATTERN = re.compile(f"[{CODE_ALPHABET}]{{20}}")
 TEAM_NAMES = (
     "햇살", "구름", "바람", "별빛", "무지개", "파도", "노을", "이슬", "은하", "새벽",
     "나무", "바다", "숲길", "달빛", "하늘", "샘물", "물결", "들판", "산들", "눈송이",
-    *(f"{number}모둠" for number in range(1, 31)),
+    "솔잎", "단풍", "도토리", "푸른샘", "꽃길", "숲향기", "초록별", "풀잎", "새순", "솔바람",
+    "등대", "조약돌", "산호", "소라", "진주", "해오름", "푸른물결", "갈매기", "물안개", "해무",
+    "북극성", "초승달", "반딧불", "잔별", "샛별", "보름달", "별무리", "눈꽃", "달무리", "아침빛",
 )
+
+
+def _class_name_slot(class_ids, class_id):
+    standard_classes = ("1반", "2반", "3반", "4반", "5반")
+    if class_id not in class_ids:
+        raise ValueError("등록된 학급을 선택해 주세요.")
+    return standard_classes.index(class_id) if class_id in standard_classes else len(standard_classes)
+
+
+def class_flower_aliases(class_ids, class_id):
+    offset = _class_name_slot(class_ids, class_id) * MAX_CODES_PER_CLASS
+    return FLOWER_ALIASES[offset:offset + MAX_CODES_PER_CLASS] or tuple(
+        f"{class_id} 나무{number}" for number in range(1, MAX_CODES_PER_CLASS + 1)
+    )
+
+
+def class_team_names(class_ids, class_id):
+    offset = _class_name_slot(class_ids, class_id) * 10
+    return TEAM_NAMES[offset:offset + 10] or tuple(f"{class_id} {number}모둠" for number in range(1, 11))
+
+
+def team_display_name(class_ids, class_id, name):
+    if class_id not in class_ids or name.startswith(f"{class_id} ") or name in class_team_names(class_ids, class_id):
+        return name
+    return f"{class_id} {name}"
+
+
+def allocate_class_names(current, pool, *, fallback_prefix=None):
+    """Keep existing names in the class's pool and fill remaining slots deterministically."""
+    assigned = {}
+    taken = set()
+    for key, name in sorted(current.items()):
+        if name in pool and name not in taken:
+            assigned[key] = name
+            taken.add(name)
+    available = iter(name for name in pool if name not in taken)
+    for index, key in enumerate(sorted(current), start=1):
+        if key in assigned:
+            continue
+        name = next(available, None)
+        if name is None:
+            if fallback_prefix is None:
+                raise ValueError("배정할 수 있는 고유 이름이 부족합니다.")
+            name = f"{fallback_prefix} {index}"
+        assigned[key] = name
+    return assigned
+
+
+def class_team_labels(class_ids, class_id, teams):
+    return allocate_class_names(
+        {key: team.get("display_name", key) for key, team in teams.items()},
+        class_team_names(class_ids, class_id), fallback_prefix=f"{class_id} 여울모둠",
+    )
+
+
+def team_sizes(count):
+    groups = count // 4
+    if not groups:
+        return []
+    size, extra = divmod(min(count, groups * 6), groups)
+    return [size + (index < extra) for index in range(groups)]
 
 
 def distribution_mark(uid: str) -> str:

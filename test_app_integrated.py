@@ -110,6 +110,12 @@ class IntegratedAppTest(unittest.TestCase):
             "class_id": "1반", "team_name": "햇살", "access_number": "1반-001",
             "submission_type": "팀", "activity": "final_simulation", "reflection": "공동 답안",
         }]}
+        def save_score(teacher, receipt, total, feedback, status, **kwargs):
+            backend.list_teacher_dashboard.return_value["submissions"][0].update(
+                rubric_score=total, status=status, teacher_feedback=feedback,
+            )
+
+        backend.save_teacher_feedback.side_effect = save_score
         at = AppTest.from_file("teacher_dashboard.py", default_timeout=30)
         at.secrets["firebase"] = {"enabled": True}
         at.secrets["authz"] = {"student_login_mode": "access_code"}
@@ -122,19 +128,25 @@ class IntegratedAppTest(unittest.TestCase):
             self.assertTrue(any(item.label == "음성 전달과 답안 일치" for item in at.selectbox))
             for label in ("상황 분석과 수업 근거", "환자 안전과 우선순위", "모둠 합의와 역할", "음성 전달과 답안 일치"):
                 next(item for item in at.selectbox if item.label == label).set_value(25)
+            at.run()
+            self.assertTrue(any(metric.label == "평가 총점" and metric.value == "100 / 100" for metric in at.metric))
             next(button for button in at.button if button.label == "항목별 점수와 평가 저장").click().run()
             self.assertFalse(at.exception)
             backend.save_teacher_feedback.assert_called_once_with(
                 identity, submission_id, 100, "", "reviewing",
                 rubric_scores={"concept": 25, "safety": 25, "collaboration": 25, "communication": 25},
             )
+            self.assertEqual(len(at.get("vega_lite_chart")), 1)
 
     def test_teacher_dashboard_opens_and_saves_team_members(self):
         identity = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")
-        members = {"a" * 32: "백합", "b" * 32: "장미"}
+        members = {letter * 32: alias for letter, alias in zip("abcd", ("백합", "장미", "수국", "목련"))}
         expires = datetime.now(timezone.utc) + timedelta(days=30)
         backend = Mock()
-        backend.list_teacher_dashboard.return_value = {"users": [], "submissions": [], "sessions": []}
+        backend.list_teacher_dashboard.return_value = {
+            "users": [{"uid": uid, "role": "student", "login_method": "access_code"} for uid in members],
+            "submissions": [], "sessions": [],
+        }
         backend.list_access_roster.return_value = [
             {"uid": uid, "alias": alias, "class_id": "1반", "access_number": f"1반-{number:03d}", "expires_at": expires}
             for number, (uid, alias) in enumerate(members.items(), start=1)
@@ -159,6 +171,8 @@ class IntegratedAppTest(unittest.TestCase):
         backend.list_teacher_dashboard.return_value = {"users": [
             {"uid": "google-a", "role": "student", "class_id": "1반", "display_name": "학생A", "student_number": "20101"},
             {"uid": "google-b", "role": "student", "class_id": "1반", "display_name": "학생B", "student_number": "20102"},
+            {"uid": "google-c", "role": "student", "class_id": "1반", "display_name": "학생C", "student_number": "20103"},
+            {"uid": "google-d", "role": "student", "class_id": "1반", "display_name": "학생D", "student_number": "20104"},
         ], "submissions": [], "sessions": []}
         backend.list_class_teams.return_value = {}
         at = AppTest.from_file("teacher_dashboard.py", default_timeout=30)
@@ -169,11 +183,12 @@ class IntegratedAppTest(unittest.TestCase):
             at.run()
             self.assertFalse(at.exception)
             widget = next(item for item in at.multiselect if item.label == "모둠원 학번·이름")
-            self.assertEqual(widget.options, ["20101 학생A", "20102 학생B"])
-            widget.set_value(["google-a", "google-b"])
+            self.assertEqual(widget.options, ["20101 학생A", "20102 학생B", "20103 학생C", "20104 학생D"])
+            member_ids = ["google-a", "google-b", "google-c", "google-d"]
+            widget.set_value(member_ids)
             next(button for button in at.button if button.label == "모둠 편성 저장").click().run()
             self.assertFalse(at.exception)
-            backend.save_class_team.assert_called_once_with(identity, "1반", "햇살", ["google-a", "google-b"])
+            backend.save_class_team.assert_called_once_with(identity, "1반", "햇살", member_ids)
             backend.list_access_roster.assert_not_called()
 
     def test_team_member_sees_submitted_team_answer_and_feedback(self):
@@ -249,7 +264,7 @@ class IntegratedAppTest(unittest.TestCase):
             self.assertFalse(any(button.label == "Google 계정으로 학생 로그인" for button in at.button))
             self.assertEqual(at.session_state["hq_identity"]["uid"], student_uid)
 
-    def test_final_team_form_requires_audio(self):
+    def test_representative_selects_the_shared_scenario_before_team_work(self):
         unit_name, unit = next(iter(UNIT_CATALOG.items()))
         scenario = unit["scenarios"][0]
         identity = AppIdentity("test-uid", "student@example.test", "학생", "student", "1반", "123")
@@ -260,6 +275,7 @@ class IntegratedAppTest(unittest.TestCase):
             "hq_selected_unit": unit_name,
             "hq_selected_scenario_id": scenario["scenario_id"],
             "hq_submissions": {m["id"]: {"is_correct": True, "rationale": "판단 근거"} for m in scenario["missions"]},
+            f"ragpbl_missions_receipt:{unit_name}": "sample-personal-receipt",
             "ragpbl_last_unit": unit_name,
             "ragpbl_selected_id": "A",
             "ragpbl_discovery": DiscoveryResult(
@@ -282,16 +298,62 @@ class IntegratedAppTest(unittest.TestCase):
 
         with patch("firebase_integration.get_backend") as get_backend:
             backend = get_backend.return_value
-            backend.get_student_team.return_value = {"name": "햇살", "aliases": ["학생", "학생B"]}
+            backend.get_student_team.return_value = {
+                "name": "햇살", "aliases": ["학생", "학생B", "학생C", "학생D"],
+                "member_uids": [identity.uid, "b", "c", "d"],
+            }
             backend.get_team_final_receipt.return_value = None
+            backend.get_team_draft.return_value = None
+            plan = {}
+            backend.get_team_simulation_plan.return_value = plan
+            backend.confirm_team_representative.side_effect = (
+                lambda student, unit, uid: plan.update(representative_uid=uid)
+            )
+            backend.choose_team_simulation_scenario.side_effect = (
+                lambda student, unit, candidate: plan.update(scenario=candidate)
+            )
             at.run()
             self.assertFalse(at.exception)
-            self.assertTrue(any("최종 답안" in entry.value for entry in at.warning))
+            self.assertEqual(_button_count(at, "ragpbl_select_A"), 0)
+            at.selectbox(key="ragpbl_nominee").set_value(identity.uid).run()
+            at.button(key="ragpbl_confirm_representative").click().run()
+            backend.confirm_team_representative.assert_called_once_with(identity, unit_name, identity.uid)
+            self.assertEqual(sum(_button_count(at, f"ragpbl_select_{letter}") for letter in "ABC"), 3)
+
+            member = AppIdentity("b", "member@example.test", "학생B", "student", "1반", "124")
+            at.session_state["hq_identity"] = member.as_dict()
+            at.run()
+            self.assertEqual(_button_count(at, "ragpbl_select_A"), 0)
+            self.assertTrue(any(button.label == "대표가 선택한 상황 확인" for button in at.button))
+            self.assertFalse(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in at.text_area))
+            at.session_state["hq_identity"] = identity.as_dict()
+            at.run()
+            at.button(key="ragpbl_select_A").click().run()
+            self.assertEqual(plan["scenario"]["id"], "A")
+            self.assertTrue(any("우리 모둠의 실습 상황" in entry.value for entry in at.success))
+
+            at.session_state["hq_identity"] = member.as_dict()
+            at.session_state["ragpbl_selected_id"] = "B"
+            at.run()
+            self.assertEqual(at.session_state["ragpbl_selected_id"], "A")
+            self.assertIsNone(at.session_state["ragpbl_review"])
+            self.assertTrue(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in at.text_area))
+            at.session_state["ragpbl_review"] = PBLReview(
+                knowledge_alignment="안전 원칙", strengths=[], evidence_gaps=[],
+                safety_feedback="교육용", coaching_questions=[], revision_task="근거 보완",
+                concept_score=2, reasoning_score=2, evidence_score=2, reflection_score=2,
+            )
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertTrue(any("햇살" in entry.value for entry in at.info))
+            self.assertEqual(len(at.get("audio_input")), 0)
+            next(entry for entry in at.text_area if "합의한 모둠" in entry.label).set_value(
+                "모둠에서 서로 다른 의견을 비교하고 안전 확인 후 관찰 결과를 보고하기로 합의했습니다."
+            )
+            next(button for button in at.button if button.label == "공동 답안 저장하고 녹음으로 이동").click().run()
             self.assertEqual(len(at.get("audio_input")), 1)
-            next(entry for entry in at.text_area if "합의한 모둠" in entry.label).set_value("모둠 최종 답안")
-            next(button for button in at.button if button.label == "모둠 답안과 음성을 교사에게 제출").click().run()
-            self.assertTrue(any("음성을 첨부" in entry.value for entry in at.error))
-            backend.create_submission.assert_not_called()
+            self.assertFalse(any("모둠대표자" in entry.label for entry in at.selectbox))
+            backend.submit_team_draft.assert_not_called()
 
     def test_receipt_displays_only_records_from_current_student(self):
         owned_id = "a" * 32
@@ -370,6 +432,37 @@ class IntegratedAppTest(unittest.TestCase):
 
         self.assertFalse(at.exception)
         self.assertEqual(_button_count(at, "integrated_simulation_start"), 1)
+
+    def test_completing_last_mission_opens_simulation(self):
+        at = _demo_app()
+        unit = _complete_current_scenario(at)
+        submissions = at.session_state["hq_submissions"]
+        last_mission_id = next(reversed(submissions))
+        submissions.pop(last_mission_id)
+        at.session_state["hq_active_mission_idx"] = 2
+        at.session_state["hq_nav_view"] = "STEP 02 · 기초·중급·심화 실습"
+        at.session_state["hq_student_label"] = "테스트 학생"
+
+        def pass_mission(mission, option, rationale):
+            import streamlit as st
+
+            st.session_state["hq_submissions"][mission["id"]] = {
+                "selected_idx": option, "is_correct": True, "rationale": rationale,
+            }
+
+        with (
+            patch("quest_ui.evaluate_mission_submission", side_effect=pass_mission),
+            patch("quest_ui.save_individual_progress_to_teacher"),
+        ):
+            at.run()
+            next(input_ for input_ in at.text_area if "판단 근거" in input_.label).set_value(
+                "관찰에서 확인한 단서를 근거로 안전을 먼저 확보해야 합니다."
+            )
+            next(button for button in at.button if "개인 해결안 제출" in button.label).click().run()
+        self.assertFalse(at.exception)
+        self.assertIn(last_mission_id, at.session_state["hq_submissions"])
+        self.assertEqual(at.session_state["ragpbl_entry_source"], "mission_room")
+        self.assertEqual(at.session_state["ragpbl_unit"], unit)
 
     def test_launch_hands_unit_to_rag_page_and_clears_stale_unit_state(self):
         at = _demo_app()

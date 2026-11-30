@@ -24,6 +24,7 @@ from quest_engine import (
     submit_final_report_to_teacher,
     submit_student_questions_and_get_feedback,
     submit_team_collaboration_and_get_feedback,
+    simulation_ready,
 )
 from student_access import record_uses_access_code
 
@@ -1288,12 +1289,18 @@ def render_mission_runner():
         elif len((rationale_input or "").strip()) < 10:
             st.error("본인의 생각을 10자 이상 작성하세요. 환자에게서 확인한 단서와 선택한 행동의 이유를 포함하면 좋습니다.")
         else:
+            was_ready = simulation_ready(scenario)
             with st.spinner("수업 자료와 안전 원칙을 확인해 서술 피드백을 준비하고 있습니다..."):
                 evaluate_mission_submission(mission, selected_option, rationale_input)
             save_individual_progress_to_teacher()
-            if firebase_mode and mission_passed(mission):
+            if st.session_state.get("hq_integrated_mode") and not was_ready and simulation_ready(scenario):
+                st.session_state["hq_open_simulation"] = True
+                st.toast("세 단계 실습을 마쳤습니다. 모의상황실습을 엽니다.", icon=":material/check_circle:")
+            elif firebase_mode and mission_passed(mission):
                 next_stage = level_tags[active_idx + 1] if active_idx + 1 < len(missions) else "모의상황실습"
                 st.toast(f"{level_label}을 통과했습니다. 다음은 {next_stage}입니다.", icon=":material/check_circle:")
+                if active_idx + 1 < len(missions):
+                    st.session_state["hq_active_mission_idx"] = active_idx + 1
             else:
                 st.toast(f"{level_label} 답안을 검토했습니다. AI 피드백을 확인하세요.")
             st.rerun()

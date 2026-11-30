@@ -280,26 +280,9 @@ if st.session_state.get("hq_integrated_mode", False) and not st.session_state.ge
                 type="primary",
                 width="stretch",
             ):
-                selected_unit = st.session_state.get("hq_selected_unit", "")
-                selected_subject = UNIT_CATALOG.get(selected_unit, {}).get("subject", "보건간호")
-                if st.session_state.get("ragpbl_last_unit") != selected_unit:
-                    rag_state_defaults = {
-                        "ragpbl_discovery": None,
-                        "ragpbl_selected_id": None,
-                        "ragpbl_review": None,
-                        "ragpbl_attempts": 0,
-                        "ragpbl_source_mode": "",
-                        "ragpbl_questions": [],
-                        "ragpbl_prior_knowledge": "",
-                        "ragpbl_last_error": "",
-                    }
-                    for state_key, default_value in rag_state_defaults.items():
-                        st.session_state[state_key] = default_value
-                st.session_state["ragpbl_subject"] = selected_subject
-                st.session_state["ragpbl_unit"] = selected_unit
-                st.session_state["ragpbl_last_unit"] = selected_unit
-                st.session_state["ragpbl_entry_source"] = "mission_room"
+                from integrated_app_runtime import open_simulation
+
                 st.session_state["hq_pending_sound"] = "chime"
-                st.switch_page("app_rag_pbl.py")
+                open_simulation()
 
 render_sound_effects()
