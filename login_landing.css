@@ -127,22 +127,27 @@
     color: #fff;
 }
 @media (max-width: 760px) {
+    .st-key-hq_login_landing {
+        --hq-login-mobile-gutter: clamp(1rem, 5vw, 1.5rem);
+    }
     .st-key-hq_login_landing [data-testid="stHorizontalBlock"] {
         flex-direction: column;
     }
     .st-key-hq_login_landing [data-testid="stColumn"] {
+        flex: none;
         width: 100%;
+        min-width: 0;
     }
     .hq-login-hero {
         min-height: auto;
-        padding: 3.8rem 1.5rem 2.25rem;
+        padding: 3.8rem var(--hq-login-mobile-gutter) 2.25rem;
     }
     .hq-login-hero h1 {
         margin-top: 1rem;
         font-size: clamp(2.35rem, 8vw, 3.5rem);
     }
     .st-key-hq_login_panel {
-        width: calc(100% - 3rem);
+        width: calc(100% - 2 * var(--hq-login-mobile-gutter));
         padding: 1.75rem 0 2.5rem;
     }
 }

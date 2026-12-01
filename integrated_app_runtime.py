@@ -56,7 +56,6 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     init_quest_state()
 
     if identity is not None:
-        st.logo(str(SCHOOL_LOGO), size="large")
         if identity.uses_access_code:
             st.sidebar.caption(identity.name)
             st.sidebar.button("접속코드 로그아웃", on_click=sign_out_student_code, key="hq_logout_global")
