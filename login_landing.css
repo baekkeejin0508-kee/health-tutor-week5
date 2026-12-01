@@ -59,6 +59,9 @@
     letter-spacing: -0.055em;
     word-break: keep-all;
 }
+.hq-login-title-tail {
+    display: block;
+}
 .hq-login-hero p {
     margin: 0;
     color: #285256;
@@ -126,9 +129,20 @@
 .st-key-hq_login_panel button[kind="primaryFormSubmit"] p {
     color: #fff;
 }
+.st-key-hq_login_panel [data-testid="stElementContainer"]:has(.hq-login-methods),
+.hq-login-methods {
+    display: none;
+}
 @media (max-width: 760px) {
+    body:has(.st-key-hq_login_landing) [data-testid="stHeader"] {
+        display: none;
+    }
+    body:has(.st-key-hq_login_landing) [data-testid="stAppViewContainer"] {
+        background: #f4f9f8;
+    }
     .st-key-hq_login_landing {
-        --hq-login-mobile-gutter: clamp(1rem, 5vw, 1.5rem);
+        --hq-login-mobile-gutter: clamp(1rem, 6.9vw, 1.75rem);
+        background: #f4f9f8;
     }
     .st-key-hq_login_landing [data-testid="stHorizontalBlock"] {
         flex-direction: column;
@@ -140,15 +154,106 @@
     }
     .hq-login-hero {
         min-height: auto;
-        padding: 3.8rem var(--hq-login-mobile-gutter) 2.25rem;
+        padding: 1.6rem var(--hq-login-mobile-gutter) 1.45rem;
+    }
+    .hq-login-brand {
+        flex-wrap: nowrap;
+        gap: .6rem;
+        font-size: .96rem;
+        letter-spacing: .045em;
+    }
+    .hq-login-brand img {
+        width: 3rem;
+        height: 3rem;
+        padding: 4px;
+    }
+    .hq-login-brand small {
+        margin-top: .08rem;
+        font-size: .72rem;
     }
     .hq-login-hero h1 {
-        margin-top: 1rem;
-        font-size: clamp(2.35rem, 8vw, 3.5rem);
+        margin: .88rem 0 .45rem;
+        font-size: clamp(1.75rem, 7vw, 2.5rem);
+        line-height: 1.14;
+        word-spacing: .08em;
+    }
+    .hq-login-hero p {
+        font-size: clamp(.9rem, 3.7vw, 1.03rem);
+        line-height: 1.5;
+    }
+    .hq-login-hero br {
+        display: none;
+    }
+    .hq-login-title-tail {
+        display: inline-block;
+        margin-inline-start: .1em;
     }
     .st-key-hq_login_panel {
         width: calc(100% - 2 * var(--hq-login-mobile-gutter));
-        padding: 1.75rem 0 2.5rem;
+        padding: 1.35rem 0 1.75rem;
+    }
+    .st-key-hq_login_panel h2 {
+        font-size: clamp(1.42rem, 5.8vw, 1.8rem);
+        line-height: 1.24;
+        padding: 0;
+    }
+    .st-key-hq_login_panel [data-testid="stVerticalBlock"] {
+        gap: .7rem;
+    }
+    .st-key-hq_login_panel [role="tabpanel"] {
+        padding-top: .7rem;
+    }
+    .st-key-hq_login_panel [role="tab"],
+    .st-key-hq_login_panel [role="tab"] p {
+        font-size: .92rem;
+        font-weight: 700;
+    }
+    .st-key-hq_login_panel [data-testid="stElementContainer"]:has(.hq-login-methods) {
+        display: block;
+    }
+    .hq-login-methods {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .35rem;
+    }
+    .hq-login-methods > * {
+        display: grid;
+        align-items: center;
+        min-height: 2.75rem;
+        padding: .25rem;
+        background: #fff;
+        border: 1px solid #cfdddc;
+        border-radius: .65rem;
+        color: #123d40;
+        text-align: center;
+        text-decoration: none;
+        font-size: .9rem;
+    }
+    .hq-login-methods [aria-current] {
+        background: #e4efed;
+        border-color: #396063;
+        font-weight: 750;
+    }
+    .hq-login-methods a:focus-visible {
+        outline: 2px solid #25696a;
+        outline-offset: -2px;
+    }
+    .st-key-hq_login_panel [data-testid="stCaptionContainer"] p {
+        color: #405f61;
+        font-size: .86rem;
+        line-height: 1.45;
+    }
+    .st-key-hq_login_panel [data-testid="stTextInput"] input {
+        font-size: 1rem;
+    }
+    .st-key-hq_login_panel [data-testid="stTextInputRootElement"] {
+        background: #fff;
+        border: 1px solid #a8bfbd;
+        border-radius: .65rem;
+    }
+    .st-key-hq_login_panel [data-testid="stTextInput"] [data-baseweb="base-input"],
+    .st-key-hq_login_panel [data-testid="stTextInput"] button {
+        background: transparent;
     }
 }
 </style>

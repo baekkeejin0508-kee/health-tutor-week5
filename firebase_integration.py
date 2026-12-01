@@ -1317,19 +1317,33 @@ def _render_login_landing(settings: FirebaseSettings) -> None:
                         {school_logo_html(60)}
                         <span><strong>HEALTH QUEST</strong><small>{SCHOOL_NAME}</small></span>
                     </div>
-                    <h1>간호탐구 <br>PBL수업</h1>
-                    <p>간호 미션을 풀고, 모의상황에서 모둠과 함께<br>판단 근거를 나누고 실습하세요.</p>
+                    <h1>간호탐구 <span class="hq-login-title-tail">PBL수업</span></h1>
+                    <p>간호 미션을 풀고, 모의상황에서 모둠과 함께 <br>판단 근거를 나누고 실습하세요.</p>
                 </section>
             """)
         with sign_in.container(key="hq_login_panel"):
             st.header("수업공간 입장", anchor=False)
             student, teacher = st.tabs(["학생", "교사"])
             with student:
+                _render_mobile_login_methods(settings.student_login_mode)
                 _render_student_sign_in(settings)
             with teacher:
                 st.write("담당 학급의 진도, 제출 파일과 수행평가를 확인하세요.")
                 if st.button("Google 계정으로 교사 로그인", type="primary", width="stretch"):
                     st.login("google")
+
+
+def _render_mobile_login_methods(login_mode: str) -> None:
+    options = (
+        ("access_code", "개인 접속코드", "https://health-quest-firebase-2026.streamlit.app/"),
+        ("google", "Google 계정", "https://health-tutor-week5-health-quest-goole-2026.streamlit.app/"),
+    )
+    methods = "".join(
+        f'<span aria-current="page">{label}</span>' if mode == login_mode
+        else f'<a href="{url}" target="_top">{label}</a>'
+        for mode, label, url in options
+    )
+    st.html(f'<nav class="hq-login-methods" aria-label="학생 로그인 방법">{methods}</nav>')
 
 
 def _render_student_sign_in(settings: FirebaseSettings) -> None:
@@ -1340,7 +1354,7 @@ def _render_student_sign_in(settings: FirebaseSettings) -> None:
         return
 
     if settings.classroom_cohort == PRODUCTION_CLASSROOM:
-        st.caption("새 수업에서 받은 개인 접속코드를 입력하면 배정된 꽃별명으로 시작합니다.")
+        st.caption("새 수업에서 받은 개인 접속코드를 입력하세요.")
     else:
         st.caption("선생님에게 받은 개인 접속코드를 입력하세요.")
     with st.form("student_access_login", clear_on_submit=True, border=False):
