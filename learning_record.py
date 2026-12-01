@@ -43,7 +43,9 @@ def learning_record_fields(snapshot, submissions, *, teacher=False, private_labe
         )))))
 
     discovery = snapshot.get("ragpbl_discovery") or {}
-    selected = next((row for row in discovery.get("scenarios", []) if row.get("id") == snapshot.get("ragpbl_selected_id")), {})
+    selected = snapshot.get("ragpbl_shared_scenario") or next(
+        (row for row in discovery.get("scenarios", []) if row.get("id") == snapshot.get("ragpbl_selected_id")), {}
+    )
     fields.append(("모의상황실습", selected.get("title") or "미선택"))
     for key, label in (("problem", "문제와 단서"), ("hypothesis", "판단"), ("action_plan", "행동 계획"),
                        ("evidence", "수업 근거"), ("evaluation", "평가와 개인 성찰")):

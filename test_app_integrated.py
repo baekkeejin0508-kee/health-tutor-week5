@@ -403,35 +403,42 @@ class IntegratedAppTest(unittest.TestCase):
             self.assertEqual(sum(_button_count(at, f"ragpbl_select_{letter}") for letter in "ABC"), 3)
 
             member = AppIdentity("b", "member@example.test", "학생B", "student", "1반", "124")
-            at.session_state["hq_identity"] = member.as_dict()
-            at.run()
-            self.assertEqual(_button_count(at, "ragpbl_select_A"), 0)
-            self.assertTrue(any(button.label == "대표가 선택한 상황 확인" for button in at.button))
-            self.assertFalse(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in at.text_area))
-            at.session_state["hq_identity"] = identity.as_dict()
-            at.run()
+            member_app = AppTest.from_file("app_rag_pbl.py", default_timeout=30)
+            for key in ("hq_firebase_mode", "hq_selected_unit", "hq_selected_scenario_id", "hq_submissions",
+                        f"ragpbl_missions_receipt:{unit_name}", "ragpbl_last_unit"):
+                member_app.session_state[key] = at.session_state[key]
+            member_app.session_state["hq_identity"] = member.as_dict()
+            member_app.run()
+            self.assertFalse(member_app.exception)
+            self.assertEqual(_button_count(member_app, "ragpbl_select_A"), 0)
+            self.assertEqual(member_app.button(key="ragpbl_check_team_progress").label, "대표가 선택한 상황 확인")
+            self.assertFalse(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in member_app.text_area))
             at.button(key="ragpbl_select_A").click().run()
             self.assertEqual(plan["scenario"]["id"], "A")
             self.assertTrue(any("우리 모둠의 실습 상황" in entry.value for entry in at.success))
 
-            at.session_state["hq_identity"] = member.as_dict()
-            at.session_state["ragpbl_selected_id"] = "B"
-            at.run()
-            self.assertEqual(at.session_state["ragpbl_selected_id"], "A")
-            self.assertIsNone(at.session_state["ragpbl_review"])
-            self.assertTrue(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in at.text_area))
+            member_app.button(key="ragpbl_check_team_progress").click().run()
+            self.assertFalse(member_app.exception)
+            self.assertEqual(member_app.session_state["ragpbl_selected_id"], "A")
+            self.assertIsNone(member_app.session_state["ragpbl_discovery"])
+            self.assertTrue(any(entry.label == "1. 문제 정의와 핵심 단서" for entry in member_app.text_area))
             at.session_state["ragpbl_review"] = PBLReview(
                 knowledge_alignment="안전 원칙", strengths=[], evidence_gaps=[],
                 safety_feedback="교육용", coaching_questions=[], revision_task="근거 보완",
                 concept_score=2, reasoning_score=2, evidence_score=2, reflection_score=2,
             )
+            at.session_state["ragpbl_visible_stage"] = 5
             at.run()
             self.assertFalse(at.exception)
             self.assertTrue(any("햇살" in entry.value for entry in at.info))
             self.assertEqual(len(at.get("audio_input")), 0)
-            next(entry for entry in at.text_area if "합의한 모둠" in entry.label).set_value(
-                "모둠에서 서로 다른 의견을 비교하고 안전 확인 후 관찰 결과를 보고하기로 합의했습니다."
-            )
+            shared_answer = "모둠에서 서로 다른 의견을 비교하고 안전 확인 후 관찰 결과를 보고하기로 합의했습니다."
+            backend.share_team_answer.side_effect = lambda student, unit, answer, **_: plan.update(shared_answer=answer)
+            next(entry for entry in at.text_area if "합의한 모둠" in entry.label).set_value(shared_answer).run()
+            backend.share_team_answer.assert_called_once_with(identity, unit_name, shared_answer, revision=0)
+            member_app.button(key="ragpbl_check_team_progress").click().run()
+            self.assertTrue(any(entry.value == shared_answer for entry in member_app.text))
+            self.assertFalse(any("합의한 모둠" in entry.label for entry in member_app.text_area))
             next(button for button in at.button if button.label == "공동 답안 저장하고 녹음으로 이동").click().run()
             self.assertEqual(len(at.get("audio_input")), 1)
             self.assertFalse(any("모둠대표자" in entry.label for entry in at.selectbox))

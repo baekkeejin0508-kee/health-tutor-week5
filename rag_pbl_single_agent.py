@@ -232,7 +232,7 @@ def review_pbl_answer(
     *,
     subject: str,
     unit: str,
-    discovery: DiscoveryResult,
+    discovery: DiscoveryResult | None,
     scenario: ScenarioCandidate,
     problem_definition: str,
     hypothesis: str,
@@ -241,9 +241,10 @@ def review_pbl_answer(
     evaluation: str,
 ) -> PBLReview:
     config = get_rag_config()
+    knowledge = f"{discovery.knowledge_level} ({discovery.level_reason})" if discovery else "개인 질문 분석 없음"
     prompt = f"""수업 교과: {subject}
 수업 단원: {unit}
-학생 지식수준 추정: {discovery.knowledge_level} ({discovery.level_reason})
+학생 지식수준 추정: {knowledge}
 선택 상황: {scenario.model_dump_json(ensure_ascii=False)}
 
 학생 PBL 답안

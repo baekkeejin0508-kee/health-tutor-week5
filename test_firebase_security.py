@@ -314,6 +314,28 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         saved = backend.db.transaction.return_value.set.call_args.args[1]
         self.assertEqual(saved["teams"]["햇살"]["aliases"], ["학생1", "학생2", "학생3", "학생4"])
 
+    def test_auto_arrangement_saves_only_active_unassigned_students(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.settings = FirebaseSettings(class_ids=("1반",), student_login_mode="access_code")
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
+        backend.db = Mock()
+        ref = backend.db.collection.return_value.document.return_value
+        ref.get.return_value.to_dict.return_value = None
+        profiles = [
+            Mock(id=f"student-{i}", **{"to_dict.return_value": {
+                "role": "student", "login_method": "access_code", "display_name": f"꽃별명{i}",
+            }}) for i in range(7)
+        ]
+        backend.db.collection.return_value.where.return_value.stream.return_value = profiles
+        backend.db.get_all.return_value = [
+            Mock(id=profile.id, exists=True, **{"to_dict.return_value": {
+                "expires_at": datetime(2100 if i < 6 else 2000, 1, 1, tzinfo=timezone.utc),
+            }}) for i, profile in enumerate(profiles)
+        ]
+        self.assertEqual(backend.arrange_class_teams(self.teacher, "1반"), (1, 0))
+        _, saved = backend.db.transaction.return_value.set.call_args.args
+        self.assertEqual(next(iter(saved["teams"].values()))["member_uids"], [row.id for row in profiles[:6]])
+
     def test_only_confirmed_representative_can_lock_one_scenario(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)
         backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
@@ -344,6 +366,27 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend.choose_team_simulation_scenario(teammate, "감염관리", {**candidate, "id": "B"})
         transaction.update.assert_called_once_with(ref, {"scenario": candidate})
+
+    def test_shared_answer_is_written_by_the_current_representative_only(self):
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend.db = Mock()
+        backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
+        backend.get_student_team = Mock(return_value={"name": "햇살"})
+        plan_ref = Mock()
+        plan_ref.get.return_value.to_dict.return_value = {
+            "representative_uid": self.student.uid, "revision": 2, "scenario": {"id": "B"},
+        }
+        backend._team_plan_document = Mock(return_value=plan_ref)
+        final_ref = Mock()
+        final_ref.get.return_value.to_dict.return_value = None
+        backend._team_final_document = Mock(return_value=final_ref)
+        other = AppIdentity("other", "", "장미", "student", "1반")
+        with self.assertRaises(PermissionError):
+            backend.share_team_answer(other, "감염관리", "공동 답안", revision=2)
+        with self.assertRaises(ValueError):
+            backend.share_team_answer(self.student, "감염관리", "공동 답안", revision=1)
+        backend.share_team_answer(self.student, "감염관리", "공동 답안", revision=2)
+        backend.db.transaction.return_value.update.assert_called_once_with(plan_ref, {"shared_answer": "공동 답안"})
 
     def test_team_final_is_created_once_and_shared_with_submitting_team(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)

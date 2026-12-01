@@ -8,6 +8,7 @@ from io import BytesIO, StringIO
 import hashlib
 
 import streamlit as st
+from school_brand import SCHOOL_LOGO
 import altair as alt
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -67,7 +68,7 @@ def read_access_codes_csv(data):
     return rows
 
 
-st.set_page_config(page_title="HEALTH QUEST — 교사 대시보드", page_icon="📋", layout="wide")
+st.set_page_config(page_title="HEALTH QUEST — 교사 대시보드", page_icon=str(SCHOOL_LOGO), layout="wide")
 settings = load_firebase_settings()
 identity = current_identity()
 

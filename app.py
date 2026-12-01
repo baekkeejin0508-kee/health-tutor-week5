@@ -8,6 +8,7 @@ from firebase_integration import persist_learning_now
 from quest_engine import mission_passed, simulation_ready
 from quest_ai import get_ai_status
 from quest_data import SITE_CONFIG, UNIT_CATALOG
+from school_brand import SCHOOL_LOGO, school_logo_html
 from quest_engine import (
     export_submitted_reports_xlsx,
     get_current_scenario_data,
@@ -28,7 +29,7 @@ from quest_ui import (
 
 st.set_page_config(
     page_title=SITE_CONFIG["site_title"],
-    page_icon="🩺",
+    page_icon=str(SCHOOL_LOGO),
     layout="wide",
 )
 
@@ -86,7 +87,9 @@ with st.sidebar:
     _md_html(
         f"""
         <div class="hq-sidebar-brand notranslate" translate="no">
-            <div class="hq-sidebar-eyebrow">HEALTH QUEST</div>
+            <div class="hq-sidebar-eyebrow" style="display:flex;align-items:center;gap:.7rem">
+                {school_logo_html(39)}<span>HEALTH QUEST</span>
+            </div>
             <div class="hq-sidebar-title">{html.escape(SITE_CONFIG['site_title'])}</div>
             <div class="hq-sidebar-copy">보건간호 PBL 디지털 워크북</div>
         </div>

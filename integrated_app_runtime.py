@@ -11,6 +11,7 @@ from firebase_integration import (
 )
 from quest_engine import get_current_scenario_data, init_quest_state, simulation_ready
 from quest_data import UNIT_CATALOG
+from school_brand import SCHOOL_LOGO
 
 
 def open_simulation() -> None:
@@ -33,7 +34,7 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     """Render the integrated mission-room and simulation application."""
     st.set_page_config(
         page_title="HEALTH QUEST — 통합 간호 PBL",
-        page_icon=":material/clinical_notes:",
+        page_icon=str(SCHOOL_LOGO),
         layout="wide",
     )
 
@@ -55,6 +56,7 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     init_quest_state()
 
     if identity is not None:
+        st.logo(str(SCHOOL_LOGO), size="large")
         if identity.uses_access_code:
             st.sidebar.caption(identity.name)
             st.sidebar.button("접속코드 로그아웃", on_click=sign_out_student_code, key="hq_logout_global")

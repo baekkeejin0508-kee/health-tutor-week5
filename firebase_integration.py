@@ -274,6 +274,7 @@ LEARNING_KEYS = (
         "ragpbl_discovery",
         "ragpbl_prior_knowledge",
         "ragpbl_selected_id",
+        "ragpbl_shared_scenario",
         "ragpbl_review",
         "ragpbl_attempts",
         "ragpbl_source_mode",
@@ -830,6 +831,33 @@ class FirebaseBackend:
                 return draft
         return None
 
+    def share_team_answer(self, identity: AppIdentity, unit_name: str, answer: str, *, revision=0):
+        from answer_quality import ACCESS_CODE
+
+        answer = answer.strip()
+        if len(answer) > 5000 or ACCESS_CODE.search(answer):
+            raise ValueError("공동 답안의 글자 수와 개인정보를 확인하세요.")
+        team = self.get_student_team(identity)
+        if not team:
+            raise PermissionError("모둠에 배정된 학생만 참여할 수 있습니다.")
+        ref = self._team_plan_document(identity, unit_name, team)
+        final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
+
+        @self._firestore.transactional
+        def share(transaction):
+            plan = ref.get(transaction=transaction).to_dict() or {}
+            if plan.get("representative_uid") != identity.uid:
+                raise PermissionError("확정된 모둠대표만 공동 답안을 공유할 수 있습니다.")
+            if plan.get("revision", 0) != revision or not plan.get("scenario"):
+                raise ValueError("현재 모둠 상황을 다시 확인하세요.")
+            submission = final.get(transaction=transaction).to_dict()
+            if submission and not invalid_saved_team_answer(submission):
+                raise ValueError("최종 제출된 모둠은 공동 답안을 변경할 수 없습니다.")
+            if plan.get("shared_answer", "") != answer:
+                transaction.update(ref, {"shared_answer": answer})
+
+        share(self.db.transaction())
+
     def save_team_draft(self, identity, unit_name, answer, audio, representative_uid, *, revision=0, video=None):
         team = self.get_student_team(identity)
         if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
@@ -1275,53 +1303,60 @@ def sign_out_student_code() -> None:
 
 
 def _render_login_landing(settings: FirebaseSettings) -> None:
-    st.markdown(
-        """
-        <style>
-        .hq-login-hero {padding:2.2rem;border-radius:28px;background:linear-gradient(135deg,#f8f2e8,#e7f1ea);margin:1rem 0 1.4rem}
-        .hq-login-hero h1 {color:#17324d;margin:0 0 .5rem;font-size:2.25rem}
-        .hq-login-hero p {color:#55645d;margin:0}
-        </style>
-        <div class="hq-login-hero">
-          <h1>HEALTH QUEST</h1>
-          <p>간호 미션에서 모의상황실습까지 이어지는 참여형 보건간호 PBL</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    student_col, teacher_col = st.columns(2, gap="large")
-    with student_col.container(border=True, height="stretch"):
-        st.subheader("학생 로그인", icon=":material/school:")
-        st.write("기초·중급·심화 미션, 모의상황실습, 수행평가 제출을 진행합니다.")
-        if settings.student_login_mode == "access_code":
-            with st.form("student_access_login", clear_on_submit=True):
-                code = st.text_input("개별 접속코드", type="password", max_chars=35)
-                submitted = st.form_submit_button("학생 로그인", type="primary", width="stretch")
-            if submitted:
-                submitted_hash = code_digest(code)
-                try:
-                    match = get_backend(settings).find_student_access(submitted_hash) if submitted_hash else None
-                except Exception:
-                    st.error("접속코드를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
-                else:
-                    if not match or match[1]["expires_at"] <= datetime.now(timezone.utc):
-                        st.error("접속코드가 올바르지 않거나 사용 기간이 끝났습니다.")
-                    else:
-                        sign_out_student_code()
-                        st.session_state["hq_access_credentials"] = (match[0], submitted_hash)
-                        st.rerun()
-            if settings.classroom_cohort == PRODUCTION_CLASSROOM:
-                st.caption("새 수업에서 받은 개별 접속코드를 입력하세요. 배정된 꽃별명으로 바로 시작합니다.")
-            else:
-                st.caption("선생님이 발급한 내 코드를 입력하세요. 처음 접속할 때 꽃 별명을 선택합니다.")
-        elif st.button("Google 계정으로 학생 로그인", type="primary", use_container_width=True):
+    from pathlib import Path
+
+    from school_brand import SCHOOL_NAME, school_logo_html
+
+    st.html(Path(__file__).with_name("login_landing.css").read_text(encoding="utf-8"))
+    with st.container(key="hq_login_landing"):
+        branding, sign_in = st.columns([1, 1], gap=None, vertical_alignment="center")
+        with branding:
+            st.html(f"""
+                <section class="hq-login-hero">
+                    <div class="hq-login-brand">{school_logo_html(70)}<span>HEALTH QUEST<br>{SCHOOL_NAME}</span></div>
+                    <h1>보건간호<br>수업공간</h1>
+                    <p>간호 미션을 풀고, 모의상황에서 모둠과 함께<br>판단 근거를 나누고 실습하세요.</p>
+                </section>
+            """)
+        with sign_in.container(key="hq_login_panel"):
+            st.header("수업공간 입장")
+            student, teacher = st.tabs(["학생", "교사"])
+            with student:
+                _render_student_sign_in(settings)
+            with teacher:
+                st.write("담당 학급의 진도, 제출 파일과 수행평가를 확인하세요.")
+                if st.button("Google 계정으로 교사 로그인", type="primary", width="stretch"):
+                    st.login("google")
+
+
+def _render_student_sign_in(settings: FirebaseSettings) -> None:
+    if settings.student_login_mode != "access_code":
+        st.write("학교에서 수업에 사용하는 Google 계정으로 로그인하세요.")
+        if st.button("Google 계정으로 학생 로그인", type="primary", width="stretch"):
             st.login("google")
-    with teacher_col.container(border=True, height="stretch"):
-        st.subheader("교사 로그인", icon=":material/admin_panel_settings:")
-        st.write("담당 학급의 진도, 제출 파일, 음성 기록과 평가 피드백을 확인합니다.")
-        if st.button("Google 계정으로 교사 로그인", use_container_width=True):
-            st.login("google")
-    st.caption("교사 화면은 사전에 등록한 두 Google 계정만 접근할 수 있습니다.")
+        return
+
+    if settings.classroom_cohort == PRODUCTION_CLASSROOM:
+        st.caption("새 수업에서 받은 개인 접속코드를 입력하면 배정된 꽃별명으로 시작합니다.")
+    else:
+        st.caption("선생님에게 받은 개인 접속코드를 입력하세요.")
+    with st.form("student_access_login", clear_on_submit=True, border=False):
+        code = st.text_input("개별 접속코드", type="password", max_chars=35, placeholder="개인 접속코드 입력")
+        submitted = st.form_submit_button("학생 로그인", type="primary", width="stretch")
+    if not submitted:
+        return
+    submitted_hash = code_digest(code)
+    try:
+        match = get_backend(settings).find_student_access(submitted_hash) if submitted_hash else None
+    except Exception:
+        st.error("접속코드를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+        return
+    if not match or match[1]["expires_at"] <= datetime.now(timezone.utc):
+        st.error("접속코드가 올바르지 않거나 사용 기간이 끝났습니다.")
+        return
+    sign_out_student_code()
+    st.session_state["hq_access_credentials"] = (match[0], submitted_hash)
+    st.rerun()
 
 
 def require_authenticated_identity(settings: FirebaseSettings) -> AppIdentity | None:
@@ -1535,12 +1570,13 @@ def restore_learning_unit(settings: FirebaseSettings, identity: AppIdentity) -> 
     st.session_state["hq_final_submission_id"] = record.get("hq_final_submission_id") or ""
     if record.get("hq_selected_scenario_id"):
         st.session_state["hq_selected_scenario_id"] = record["hq_selected_scenario_id"]
-    if record.get("ragpbl_discovery"):
+    if record.get("ragpbl_discovery") or record.get("ragpbl_shared_scenario"):
         st.session_state["ragpbl_last_unit"] = unit
         for key in LEARNING_KEYS:
             if key.startswith("ragpbl_") and key in record:
                 st.session_state[key] = record[key]
-        st.session_state["ragpbl_discovery"] = DiscoveryResult.model_validate(record["ragpbl_discovery"])
+        if record.get("ragpbl_discovery"):
+            st.session_state["ragpbl_discovery"] = DiscoveryResult.model_validate(record["ragpbl_discovery"])
         if record.get("ragpbl_review"):
             st.session_state["ragpbl_review"] = PBLReview.model_validate(record["ragpbl_review"])
         st.session_state["ragpbl_saved_answer"] = {

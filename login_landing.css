@@ -1,0 +1,107 @@
+<style>
+.st-key-hq_login_landing {
+    background: #fff;
+    border: 1px solid #ead9de;
+    border-radius: 24px;
+    overflow: hidden;
+}
+.st-key-hq_login_landing [data-testid="stHorizontalBlock"] {
+    gap: 0;
+}
+.st-key-hq_login_landing [data-testid="stColumn"] {
+    display: flex;
+    flex-direction: column;
+}
+.hq-login-hero {
+    box-sizing: border-box;
+    min-height: clamp(34rem, 74vh, 50rem);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: clamp(2rem, 5.5vw, 7rem);
+    background: linear-gradient(145deg, #fff0f3, #f7dce5);
+    color: #123d40;
+}
+.hq-login-brand {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 1rem;
+    font-size: 0.95rem;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+}
+.hq-login-brand img {
+    box-sizing: border-box;
+    padding: 10px;
+    box-shadow: 0 4px 16px #8132481a;
+}
+.hq-login-hero h1 {
+    margin: 1.8rem 0 0.7rem;
+    padding: 0;
+    color: #123d40;
+    font-size: clamp(2.6rem, 4.65vw, 6rem);
+    font-weight: 850;
+    line-height: 1.15;
+    letter-spacing: -0.055em;
+    word-break: keep-all;
+}
+.hq-login-hero p {
+    margin: 0;
+    color: #285256;
+    font-size: clamp(1rem, 1.5vw, 1.35rem);
+    line-height: 1.65;
+    word-break: keep-all;
+}
+.st-key-hq_login_panel {
+    box-sizing: border-box;
+    max-width: 42rem;
+    margin: auto;
+    padding: clamp(1.8rem, 4vw, 4.8rem);
+}
+.st-key-hq_login_panel h2, .st-key-hq_login_panel h3,
+.st-key-hq_login_panel p, .st-key-hq_login_panel label {
+    color: #123d40;
+}
+.st-key-hq_login_panel [role="tablist"] {
+    background: #edf5f4;
+    border-radius: 12px;
+    padding: 4px;
+}
+.st-key-hq_login_panel [role="tab"] {
+    flex: 1;
+}
+.st-key-hq_login_panel [role="tab"][aria-selected="true"] {
+    background: #fff;
+    border-radius: 9px;
+}
+.st-key-hq_login_panel button[kind="primary"],
+.st-key-hq_login_panel button[kind="primaryFormSubmit"] {
+    color: #fff;
+    background: #174d50;
+    border-color: #174d50;
+}
+.st-key-hq_login_panel button[kind="primary"] p,
+.st-key-hq_login_panel button[kind="primaryFormSubmit"] p {
+    color: #fff;
+}
+@media (max-width: 760px) {
+    .st-key-hq_login_landing [data-testid="stHorizontalBlock"] {
+        flex-direction: column;
+    }
+    .st-key-hq_login_landing [data-testid="stColumn"] {
+        width: 100%;
+    }
+    .hq-login-hero {
+        min-height: auto;
+        padding: 1.8rem 1.4rem;
+    }
+    .hq-login-hero h1 {
+        margin-top: 1rem;
+        font-size: clamp(2.35rem, 8vw, 3.5rem);
+    }
+    .st-key-hq_login_panel {
+        padding: 1.5rem 1.25rem 2rem;
+    }
+}
+</style>

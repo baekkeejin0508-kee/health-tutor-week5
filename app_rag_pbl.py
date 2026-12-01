@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 
 import streamlit as st
+from school_brand import SCHOOL_LOGO
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -36,7 +37,7 @@ from rag_pbl_single_agent import (
 
 st.set_page_config(
     page_title="HEALTH QUEST — RAG PBL 실습실",
-    page_icon=":material/clinical_notes:",
+    page_icon=str(SCHOOL_LOGO),
     layout="wide",
 )
 
@@ -257,12 +258,32 @@ def selected_scenario() -> ScenarioCandidate | None:
     return next((item for item in discovery.scenarios if item.id == selected_id), None)
 
 
+@st.fragment(run_every="5s")
+def show_shared_team_progress(backend, identity, unit_name, plan):
+    refresh = st.button("대표가 선택한 상황 확인" if not plan.get("scenario") else "모둠 진행 상태 확인",
+                        key="ragpbl_check_team_progress", width="stretch")
+    try:
+        current = backend.get_team_simulation_plan(identity, unit_name)
+    except Exception:
+        st.warning("모둠 진행 상태를 불러오지 못했습니다. 다시 확인해 주세요.")
+        return
+    if refresh or any(current.get(key) != plan.get(key) for key in ("representative_uid", "revision", "scenario")):
+        st.rerun()
+    if not current.get("scenario"):
+        st.info("모둠대표가 실습 상황을 고르고 있습니다.")
+    elif current.get("shared_answer"):
+        with st.expander("대표가 공유한 공동 답안 초안", expanded=True):
+            st.text(current["shared_answer"])
+    else:
+        st.caption("대표가 공동 답안을 작성하면 이곳에서 확인할 수 있습니다.")
+
+
 def build_excel_report(
     learner_code: str,
     group_name: str,
     subject: str,
     unit_name: str,
-    discovery: DiscoveryResult,
+    discovery: DiscoveryResult | None,
     scenario: ScenarioCandidate,
     review: PBLReview,
     *,
@@ -276,7 +297,7 @@ def build_excel_report(
         ("모둠 별명" if alias_only else "모둠", group_name or ("미편성" if alias_only else "미입력")),
         ("교과", subject),
         ("단원", unit_display_name(unit_name)),
-        ("지식수준", f"{discovery.knowledge_level} — {discovery.level_reason}"),
+        ("지식수준", f"{discovery.knowledge_level} — {discovery.level_reason}" if discovery else "개인 질문 분석 없음"),
         ("학생 질문", " / ".join(st.session_state.get("ragpbl_questions", []))),
         ("선택 상황", f"{scenario.id}. {scenario.title}"),
         ("가상 병원 상황", scenario.hospital_situation),
@@ -451,6 +472,7 @@ if identity:
             else:
                 st.rerun()
     if st.session_state.get("ragpbl_plan_revision", 0) != plan_revision:
+        st.session_state.pop("ragpbl_shared_scenario", None)
         if identity.uid == representative:
             reset_learning()
             st.session_state.ragpbl_last_unit = unit_name
@@ -468,21 +490,31 @@ if identity:
         st.button("변경된 모둠 실습 상황 확인", width="stretch")
     if shared_scenario:
         st.success(f"우리 모둠의 실습 상황 · {shared_scenario.title}")
+    if identity.uid != representative:
+        show_shared_team_progress(backend, identity, unit_name, plan)
+        if not shared_scenario:
+            st.stop()
 
 discovery: DiscoveryResult | None = st.session_state.ragpbl_discovery
-if shared_scenario and discovery and selected_scenario() != shared_scenario:
-    scenarios = [shared_scenario if item.id == shared_scenario.id else item for item in discovery.scenarios]
-    discovery = discovery.model_copy(update={"scenarios": scenarios})
-    st.session_state.ragpbl_discovery = discovery
+if shared_scenario and (
+    st.session_state.get("ragpbl_shared_scenario") != shared_scenario.model_dump(mode="json")
+    or st.session_state.ragpbl_selected_id != shared_scenario.id
+):
+    previous = st.session_state.get("ragpbl_shared_scenario")
+    same_scenario = (
+        previous == shared_scenario.model_dump(mode="json") if previous else selected_scenario() == shared_scenario
+    ) and st.session_state.ragpbl_selected_id == shared_scenario.id
+    st.session_state["ragpbl_shared_scenario"] = shared_scenario.model_dump(mode="json")
     st.session_state.ragpbl_selected_id = shared_scenario.id
-    st.session_state.ragpbl_review = None
-    st.session_state.ragpbl_saved_answer = {}
-    st.session_state.pop("ragpbl_visible_stage", None)
-    for key in SIMULATION_ANSWER_KEYS:
-        st.session_state.pop(key, None)
+    if not same_scenario:
+        st.session_state.ragpbl_review = None
+        st.session_state.ragpbl_saved_answer = {}
+        st.session_state["ragpbl_visible_stage"] = 3
+        for key in SIMULATION_ANSWER_KEYS:
+            st.session_state.pop(key, None)
     persist_learning_now()
 
-scenario = selected_scenario() if not identity or shared_scenario else None
+scenario = shared_scenario if identity else selected_scenario()
 review: PBLReview | None = st.session_state.ragpbl_review if scenario else None
 stage = 4 if review else 3 if scenario else 2 if discovery else 1
 latest = 5 if identity and review else stage
@@ -513,7 +545,7 @@ if identity:
             st.rerun()
 
 
-if not discovery:
+if not discovery and (not identity or visible == 1):
     st.header("1. 내가 궁금한 질문과 현재 생각", icon=":material/edit_note:")
     st.caption("질문의 어려운 단어보다 개념을 어떻게 연결하는지가 중요합니다. 두 질문은 필수이고 세 번째는 선택입니다.")
     unit = UNIT_CATALOG[unit_name]
@@ -614,11 +646,10 @@ elif visible in (None, 1):
             )
 
 
-if identity and visible == 2 and not shared_scenario and identity.uid != representative:
-    st.info(f"{members[representative]} 학생이 세 가지 상황을 비교해 하나를 선택하고 있습니다.")
-    st.button("대표가 선택한 상황 확인", type="primary", width="stretch")
-elif identity and visible == 2 and shared_scenario:
+if identity and visible == 2 and shared_scenario:
     st.info("대표가 확정한 상황입니다. ‘다음 · 개인 해결안’으로 이동해 답안을 작성하세요.")
+    st.markdown(shared_scenario.hospital_situation)
+    st.markdown(shared_scenario.pbl_task)
 elif discovery and visible in (None, 2):
     st.header("2. 모의실습 상황 3개 중 하나 선택", icon=":material/view_carousel:")
     if identity:
@@ -673,7 +704,6 @@ elif discovery and visible in (None, 2):
                 st.rerun()
 
 
-scenario = selected_scenario()
 if scenario and visible in (None, 3):
     for key, value in st.session_state.ragpbl_saved_answer.items():
         st.session_state.setdefault(key, value)
@@ -784,7 +814,6 @@ if scenario and visible in (None, 3):
 
 
 review = st.session_state.ragpbl_review
-scenario = selected_scenario()
 if review and scenario and discovery and visible in (None, 4):
     st.header("4. 답안 피드백과 성장 기록", icon=":material/trending_up:")
     if st.session_state.ragpbl_review_source_mode:
@@ -884,23 +913,37 @@ if identity and visible == 5 and review and scenario:
     if draft:
         show_team_draft(backend, identity, unit_name, members, draft)
         st.stop()
+    if identity.uid != representative:
+        st.info("모둠대표가 공동 답안과 녹음을 저장합니다. 위에서 공유된 답안을 함께 확인하세요.")
+        st.stop()
 
-    flow_key = f"ragpbl_team_flow:{unit_name}:{plan_revision}:{scenario.id}"
+    flow_key = f"ragpbl_team_flow:{identity.uid}:{unit_name}:{plan_revision}:{scenario.id}"
     flow = st.session_state.setdefault(flow_key, {})
     if not flow.get("answer"):
         st.info("각자의 판단과 근거를 돌아가며 설명하세요. 의견이 다른 점을 비교하고, 합의한 행동 순서와 그 이유를 한 답안에 적으세요.",
                 title="5-1단계 · 공동 토의와 답안 작성")
-        with st.form("final_team_simulation"):
-            answer = st.text_area("토의 후 합의한 모둠 최종 답안", max_chars=5000)
-            with st.container(key="ragpbl_next"):
-                next_step = st.form_submit_button("공동 답안 저장하고 녹음으로 이동", type="primary", width="stretch")
+        answer = st.text_area("토의 후 합의한 모둠 최종 답안", max_chars=5000,
+                              value=plan.get("shared_answer", ""), key=f"{flow_key}:answer")
+        st.caption("입력란 밖을 누르면 초안이 공유되고 모둠원 화면은 5초마다 확인합니다.")
+        guard = guard_student_text(answer) if answer.strip() else None
+        shared = answer.strip() == plan.get("shared_answer", "")
+        if not shared:
+            try:
+                if ACCESS_CODE.search(answer) or (guard and not guard.safe):
+                    st.warning("공유 답안에는 접속코드나 민감한 정보를 입력하지 마세요.")
+                else:
+                    backend.share_team_answer(identity, unit_name, answer, revision=plan_revision)
+                    shared = True
+            except Exception:
+                st.error("공동 답안 초안을 공유하지 못했습니다. 다시 시도해 주세요.")
+        next_step = st.button("공동 답안 저장하고 녹음으로 이동", type="primary", width="stretch",
+                              disabled=not shared)
         if next_step:
-            guard = guard_student_text(answer)
             if issue := team_answer_issue(answer):
                 st.warning(issue)
             elif copied_example(answer, [scenario.pbl_task, scenario.evidence_summary, scenario.hospital_situation]):
                 st.warning(ORIGINAL_WORK_WARNING)
-            elif not guard.safe:
+            elif guard and not guard.safe:
                 st.warning(guard.message)
             else:
                 flow["answer"] = answer.strip()

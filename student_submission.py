@@ -1,6 +1,7 @@
 """Student file, image, audio, and video submission portal."""
 
 import streamlit as st
+from school_brand import SCHOOL_LOGO
 from answer_quality import ACCESS_CODE, displayed_submission_answer, invalid_saved_team_answer, redact_access_codes
 
 from evaluation_rubrics import status_label
@@ -18,7 +19,7 @@ from student_access import team_display_name
 from submission_views import inject_attachment_styles, render_original_file, submission_status
 
 
-st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon="📤", layout="wide")
+st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon=str(SCHOOL_LOGO), layout="wide")
 settings = load_firebase_settings()
 identity = current_identity()
 
