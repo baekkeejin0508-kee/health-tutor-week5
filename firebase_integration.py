@@ -1314,7 +1314,7 @@ def _render_login_landing(settings: FirebaseSettings) -> None:
             st.html(f"""
                 <section class="hq-login-hero">
                     <div class="hq-login-brand">{school_logo_html(70)}<span>HEALTH QUEST<br>{SCHOOL_NAME}</span></div>
-                    <h1>간호탐구 <br>수업공간</h1>
+                    <h1>간호탐구 <br>PBL수업</h1>
                     <p>간호 미션을 풀고, 모의상황에서 모둠과 함께<br>판단 근거를 나누고 실습하세요.</p>
                 </section>
             """)
