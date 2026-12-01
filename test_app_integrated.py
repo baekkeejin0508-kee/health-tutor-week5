@@ -69,25 +69,69 @@ class IntegratedAppTest(unittest.TestCase):
                     self.assertIn("학습기록 엑셀(.xlsx) 받기", labels)
                     self.assertIn("학습기록 PDF 받기", labels)
 
-    def test_selecting_team_in_submission_opens_recording_instructions(self):
+    def test_team_submission_displays_the_shared_answer_with_the_recorder(self):
         identity = AppIdentity("student-test", "", "백합", "student", "1반", login_method="access_code")
+        unit = next(iter(UNIT_CATALOG))
+        answer = "모둠의 의견을 비교한 뒤 확인한 단서와 판단 이유를 선생님께 설명하기로 했습니다."
+        receipt_id = "a" * 32
         backend = Mock()
-        backend.get_student_team.return_value = {"name": "햇살", "aliases": ["백합", "장미"]}
+        backend.get_student_team.return_value = {
+            "name": "햇살", "aliases": ["백합", "장미", "국화", "연꽃"],
+            "member_uids": [identity.uid, "member", "other-a", "other-b"],
+        }
         backend.list_student_submissions.return_value = []
+        backend.get_team_final_receipt.return_value = None
+        backend.get_team_draft.return_value = None
+        backend.get_team_simulation_plan.return_value = {
+            "representative_uid": identity.uid, "revision": 0, "shared_answer": answer,
+            "scenario": {"id": "A", "title": "가상 상황"},
+        }
+        backend.submit_team_draft.return_value = receipt_id
         at = AppTest.from_file("student_submission.py", default_timeout=30)
         at.secrets["firebase"] = {"enabled": True}
         at.session_state["hq_identity"] = identity.as_dict()
+        at.session_state["hq_selected_unit"] = unit
         with patch("firebase_integration.get_backend", return_value=backend):
             at.run()
             self.assertFalse(at.exception)
-            self.assertFalse(any(b.label == "모의상황실습으로 이동" for b in at.button))
+            self.assertTrue(any(element.value == answer for element in at.text))
+            self.assertIn("모둠 최종 음성 녹음", [entry.proto.label for entry in at.get("audio_input")])
             at.radio(key="hq_attachment_submission_type").set_value("팀").run()
-            self.assertFalse(at.exception)
-            self.assertTrue(any(b.label == "모의상황실습으로 이동" for b in at.button))
-            next(b for b in at.button if b.label == "이 화면에서 자료 첨부 계속").click().run()
-            self.assertFalse(at.exception)
+            self.assertEqual([entry.proto.label for entry in at.get("audio_input")], ["모둠 최종 음성 녹음"])
             self.assertFalse(any(b.label == "모의상황실습으로 이동" for b in at.button))
-            backend.create_submission.assert_not_called()
+            submit_label = "모둠 답안과 녹음을 교사에게 제출"
+            self.assertTrue(next(b for b in at.button if b.label == submit_label).proto.disabled)
+
+            # A recording kept in the previous simulation flow can be submitted without recording again.
+            audio = ("recording.wav", "audio/wav", b"test audio")
+            at.session_state[f"ragpbl_team_flow:{identity.uid}:{unit}:0:A"] = {"answer": answer, "audio": audio}
+            at.checkbox(key=f"team_submission_privacy:{unit}:0").check().run()
+            next(b for b in at.button if b.label == submit_label).click().run()
+            self.assertFalse(at.exception)
+            backend.save_team_draft.assert_called_once_with(identity, unit, answer, audio, identity.uid,
+                                                           revision=0, video=None)
+            backend.submit_team_draft.assert_called_once_with(identity, unit)
+            self.assertEqual(at.session_state["hq_receipt_focus"], receipt_id)
+
+            member = AppIdentity("member", "", "장미", "student", "1반", login_method="access_code")
+            at.session_state["hq_identity"] = member.as_dict()
+            at.session_state["hq_receipt_focus"] = ""
+            at.run()
+            self.assertTrue(any(element.value == answer for element in at.text))
+            self.assertFalse(any(b.label == submit_label for b in at.button))
+            self.assertFalse(at.get("audio_input"))
+
+            at.session_state["hq_identity"] = identity.as_dict()
+            backend.get_team_draft.return_value = {
+                "representative_uid": identity.uid, "answer": answer, "title": "저장된 모의상황",
+            }
+            at.run()
+            self.assertFalse(at.get("audio_input"))
+            self.assertTrue(any("저장한 녹음이 있습니다" in state.value for state in at.success))
+            backend.get_team_final_receipt.return_value = receipt_id
+            at.run()
+            self.assertFalse(any(b.label == submit_label for b in at.button))
+            self.assertTrue(any(b.label == "모둠 제출과 교사 피드백 보기" for b in at.button))
 
     def test_stale_backend_shows_restart_instruction_before_writing_rubric(self):
         identity = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")
@@ -439,8 +483,8 @@ class IntegratedAppTest(unittest.TestCase):
             member_app.button(key="ragpbl_check_team_progress").click().run()
             self.assertTrue(any(entry.value == shared_answer for entry in member_app.text))
             self.assertFalse(any("합의한 모둠" in entry.label for entry in member_app.text_area))
-            next(button for button in at.button if button.label == "공동 답안 저장하고 녹음으로 이동").click().run()
-            self.assertEqual(len(at.get("audio_input")), 1)
+            self.assertTrue(any(button.label == "수행평가로 이동" for button in at.button))
+            self.assertFalse(at.get("audio_input"))
             self.assertFalse(any("모둠대표자" in entry.label for entry in at.selectbox))
             backend.submit_team_draft.assert_not_called()
 

@@ -859,6 +859,8 @@ class FirebaseBackend:
         share(self.db.transaction())
 
     def save_team_draft(self, identity, unit_name, answer, audio, representative_uid, *, revision=0, video=None):
+        if identity.uid != representative_uid:
+            raise PermissionError("확정된 모둠대표만 최종 답안과 녹음을 저장할 수 있습니다.")
         team = self.get_student_team(identity)
         if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
             raise ValueError("4~6명 모둠에서 대표자를 선택해 주세요.")
@@ -866,6 +868,8 @@ class FirebaseBackend:
         if (plan.get("representative_uid") != representative_uid or not plan.get("scenario")
                 or plan.get("revision", 0) != revision):
             raise ValueError("먼저 모둠대표와 공통 실습 상황을 확정해 주세요.")
+        if plan.get("shared_answer", "").strip() != answer.strip():
+            raise ValueError("공유 답안이 바뀌었습니다. 최신 답안을 확인하고 제출해 주세요.")
         title = plan["scenario"]["title"]
         if issue := team_answer_issue(answer):
             raise ValueError(issue)

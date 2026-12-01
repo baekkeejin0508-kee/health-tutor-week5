@@ -138,31 +138,18 @@ def unit_display_name(unit_name: str) -> str:
 
 
 def show_final_receipt(receipt: str) -> None:
-    st.success(f"모의상황실습 최종 제출이 등록돼 있습니다. 제출번호 {receipt[:8]}")
+    st.success(f"모둠 최종 수행평가를 제출했습니다. 제출번호 {receipt[:8]}")
     if st.button("내 모둠 제출 확인 및 교사 평가 보기", type="primary"):
         st.session_state["hq_receipt_focus"] = receipt
         st.switch_page("student_submission.py")
 
 
-def show_team_draft(backend, identity, unit_name, members, draft) -> None:
-    representative = draft["representative_uid"]
-    st.info(f"모둠대표 {members[representative]} 학생이 답안과 녹음을 교사에게 제출해 주세요.",
-            title="5-4단계 · 대표 제출")
-    with st.expander("확정된 모둠 답안 보기"):
+def show_saved_recording(draft) -> None:
+    st.info("이미 저장한 공동 답안과 녹음은 수행평가 화면에서 이어서 제출할 수 있습니다.")
+    with st.expander("저장한 공동 답안"):
         st.text(redact_access_codes(draft["answer"]))
-    if identity.uid != representative:
-        st.button("대표 제출 상태 새로고침", width="stretch")
-        return
-    with st.container(key="ragpbl_send"):
-        send = st.button("모둠원 전체 명단과 함께 교사에게 제출", type="primary", width="stretch")
-    if send:
-        try:
-            with st.spinner("모둠 답안과 녹음을 교사 제출함에 저장하고 있습니다."):
-                st.session_state["hq_final_submission_id"] = backend.submit_team_draft(identity, unit_name)
-            persist_learning_now()
-            st.rerun()
-        except Exception:
-            st.error("모둠 제출을 완료하지 못했습니다. 다시 시도해 주세요.")
+    if st.button("수행평가로 이동", type="primary", width="stretch"):
+        st.switch_page("student_submission.py")
 
 
 def reset_learning() -> None:
@@ -365,7 +352,7 @@ with st.sidebar:
         st.rerun()
 
     if firebase_mode:
-        st.info("개인 답안과 AI 피드백을 확인한 뒤 모둠이 한 기기에서 함께 녹음해 제출하세요.")
+        st.info("개인 답안과 AI 피드백을 확인하고 공동 초안을 작성하세요. 최종 녹음과 제출은 수행평가 화면에서 합니다.")
     else:
         st.info("완료 후 Excel을 내려받아 선생님이 안내한 제출처에 올리세요.")
     st.caption("실제 환자 정보, 학생의 건강정보, 전화번호·이메일·주민등록번호는 입력하지 마세요.")
@@ -434,7 +421,7 @@ if identity:
         st.stop()
     if not plan:
         if previous_draft:
-            show_team_draft(backend, identity, unit_name, members, previous_draft)
+            show_saved_recording(previous_draft)
             st.stop()
         if not 4 <= len(members) <= 6:
             st.warning("모둠원이 4~6명이 되도록 선생님에게 편성을 확인해 달라고 하세요.")
@@ -519,7 +506,7 @@ review: PBLReview | None = st.session_state.ragpbl_review if scenario else None
 stage = 4 if review else 3 if scenario else 2 if discovery else 1
 latest = 5 if identity and review else stage
 visible = min(st.session_state.get("ragpbl_visible_stage", latest), latest) if identity else None
-labels = ("질문과 배경지식", "실습 상황 선택", "개인 해결안", "AI 피드백", "모둠 최종 답안")
+labels = ("질문과 배경지식", "실습 상황 선택", "개인 해결안", "AI 피드백", "모둠 공동 초안")
 instructions = (
     "수업에서 궁금했던 질문 두 가지와 현재 알고 있는 내용을 적어 보세요.",
     "모둠대표가 상황 3개 중 하나를 선택하면 모든 모둠원이 같은 상황으로 진행합니다.",
@@ -911,77 +898,36 @@ if identity and visible == 5 and review and scenario:
         show_final_receipt(team_receipt)
         st.stop()
     if draft:
-        show_team_draft(backend, identity, unit_name, members, draft)
+        show_saved_recording(draft)
         st.stop()
     if identity.uid != representative:
-        st.info("모둠대표가 공동 답안과 녹음을 저장합니다. 위에서 공유된 답안을 함께 확인하세요.")
+        st.info("모둠대표가 작성한 공동 초안을 함께 확인하세요. 최종 제출과 교사 피드백은 수행평가에서 확인합니다.")
+        if st.button("수행평가로 이동"):
+            st.switch_page("student_submission.py")
         st.stop()
 
     flow_key = f"ragpbl_team_flow:{identity.uid}:{unit_name}:{plan_revision}:{scenario.id}"
-    flow = st.session_state.setdefault(flow_key, {})
-    if not flow.get("answer"):
-        st.info("각자의 판단과 근거를 돌아가며 설명하세요. 의견이 다른 점을 비교하고, 합의한 행동 순서와 그 이유를 한 답안에 적으세요.",
-                title="5-1단계 · 공동 토의와 답안 작성")
-        answer = st.text_area("토의 후 합의한 모둠 최종 답안", max_chars=5000,
-                              value=plan.get("shared_answer", ""), key=f"{flow_key}:answer")
-        st.caption("입력란 밖을 누르면 초안이 공유되고 모둠원 화면은 5초마다 확인합니다.")
-        guard = guard_student_text(answer) if answer.strip() else None
-        shared = answer.strip() == plan.get("shared_answer", "")
-        if not shared:
-            try:
-                if ACCESS_CODE.search(answer) or (guard and not guard.safe):
-                    st.warning("공유 답안에는 접속코드나 민감한 정보를 입력하지 마세요.")
-                else:
-                    backend.share_team_answer(identity, unit_name, answer, revision=plan_revision)
-                    shared = True
-            except Exception:
-                st.error("공동 답안 초안을 공유하지 못했습니다. 다시 시도해 주세요.")
-        next_step = st.button("공동 답안 저장하고 녹음으로 이동", type="primary", width="stretch",
-                              disabled=not shared)
-        if next_step:
-            if issue := team_answer_issue(answer):
-                st.warning(issue)
-            elif copied_example(answer, [scenario.pbl_task, scenario.evidence_summary, scenario.hospital_situation]):
-                st.warning(ORIGINAL_WORK_WARNING)
-            elif guard and not guard.safe:
-                st.warning(guard.message)
+    st.info("각자의 판단 근거를 비교하고, 모둠이 합의한 행동과 이유를 초안에 적으세요.")
+    answer = st.text_area("토의 후 합의한 모둠 공동 초안", max_chars=5000,
+                          value=plan.get("shared_answer", ""), key=f"{flow_key}:answer")
+    st.caption("입력란 밖을 누르면 초안이 공유됩니다. 모둠원 화면은 5초마다 갱신됩니다.")
+    guard = guard_student_text(answer) if answer.strip() else None
+    shared = answer.strip() == plan.get("shared_answer", "")
+    if not shared:
+        try:
+            if ACCESS_CODE.search(answer) or (guard and not guard.safe):
+                st.warning("공유 답안에는 접속코드나 민감한 정보를 입력하지 마세요.")
             else:
-                flow["answer"] = answer.strip()
-                st.rerun()
-    elif not flow.get("audio"):
-        st.info("합의한 행동 순서와 판단 이유를 소리 내어 설명하세요. 녹음을 마치면 답안과 녹음을 확인할 수 있습니다.",
-                title="5-2단계 · 모둠 음성 녹음")
-        with st.container(border=True, key="ragpbl_voice"):
-            recorded = st.audio_input("모둠 음성 녹음")
-            uploaded = st.file_uploader("기존 녹음 첨부", type=["wav", "mp3"])
-        audio = recorded if recorded is not None else uploaded
-        if audio is not None:
-            flow["audio"] = (audio.name, audio.type or "", audio.getvalue())
-            st.rerun()
-        if st.button("공동 답안 다시 작성"):
-            flow.clear()
-            st.rerun()
-    else:
-        st.info(f"녹음을 확인하고 저장하면 처음에 정한 대표 {members[representative]} 학생이 교사에게 제출할 수 있습니다.",
-                title="5-3단계 · 답안과 녹음 확인")
-        st.audio(flow["audio"][2], format=flow["audio"][1] or "audio/wav")
-        video = st.file_uploader("선택 · 모둠 영상 (MP4 또는 WebM, 최대 10 MB)", type=["mp4", "webm"],
-                                 key=f"ragpbl_team_video_{plan_revision}")
-        privacy_confirmed = st.checkbox("녹음·영상에는 꽃별명만 사용했으며 학번, 실명, 접속코드가 없습니다.")
-        with st.container(key="ragpbl_next"):
-            confirm = st.button("답안과 녹음 저장", type="primary", width="stretch", disabled=not privacy_confirmed)
-        if confirm:
-            try:
-                revision_kwargs = {"revision": plan_revision} if plan_revision else {}
-                if video:
-                    revision_kwargs["video"] = (video.name, video.type or "", video.getvalue())
-                backend.save_team_draft(identity, unit_name, flow["answer"], flow["audio"], representative, **revision_kwargs)
-                st.session_state.pop(flow_key, None)
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
-            except Exception:
-                st.error("답안과 녹음을 저장하지 못했습니다. 새로고침해 모둠 기록을 확인하세요.")
-        if st.button("다시 녹음"):
-            flow.pop("audio")
-            st.rerun()
+                backend.share_team_answer(identity, unit_name, answer, revision=plan_revision)
+                shared = True
+        except Exception:
+            st.error("공동 답안 초안을 공유하지 못했습니다. 다시 시도해 주세요.")
+    if st.button("수행평가로 이동", type="primary", width="stretch", disabled=not shared):
+        if issue := team_answer_issue(answer):
+            st.warning(issue)
+        elif copied_example(answer, [scenario.pbl_task, scenario.evidence_summary, scenario.hospital_situation]):
+            st.warning(ORIGINAL_WORK_WARNING)
+        elif guard and not guard.safe:
+            st.warning(guard.message)
+        else:
+            st.switch_page("student_submission.py")
