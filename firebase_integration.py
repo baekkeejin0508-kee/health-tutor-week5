@@ -1313,13 +1313,16 @@ def _render_login_landing(settings: FirebaseSettings) -> None:
         with branding:
             st.html(f"""
                 <section class="hq-login-hero">
-                    <div class="hq-login-brand">{school_logo_html(70)}<span>HEALTH QUEST<br>{SCHOOL_NAME}</span></div>
+                    <div class="hq-login-brand">
+                        {school_logo_html(60)}
+                        <span><strong>HEALTH QUEST</strong><small>{SCHOOL_NAME}</small></span>
+                    </div>
                     <h1>간호탐구 <br>PBL수업</h1>
                     <p>간호 미션을 풀고, 모의상황에서 모둠과 함께<br>판단 근거를 나누고 실습하세요.</p>
                 </section>
             """)
         with sign_in.container(key="hq_login_panel"):
-            st.header("수업공간 입장")
+            st.header("수업공간 입장", anchor=False)
             student, teacher = st.tabs(["학생", "교사"])
             with student:
                 _render_student_sign_in(settings)
