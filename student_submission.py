@@ -1,14 +1,9 @@
 """Student file, image, audio, and video submission portal."""
 
 import streamlit as st
-from school_brand import SCHOOL_LOGO
-from answer_quality import (
-    ACCESS_CODE, ORIGINAL_WORK_WARNING, copied_example, displayed_submission_answer,
-    invalid_saved_team_answer, redact_access_codes, team_answer_issue,
-)
+from answer_quality import ACCESS_CODE, displayed_submission_answer, invalid_saved_team_answer, redact_access_codes
 
 from evaluation_rubrics import status_label
-from learning_record_view import render_learning_record
 from quest_data import UNIT_CATALOG
 
 from firebase_integration import (
@@ -19,45 +14,27 @@ from firebase_integration import (
 )
 from submission_sample import alias_worksheet, sample_workbook
 from student_access import team_display_name
-from submission_views import inject_attachment_styles, render_original_file, submission_status
+from submission_views import inject_attachment_styles, render_learning_record, render_original_file, submission_status
+from team_activity import render_team_performance
 
 
-st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon=str(SCHOOL_LOGO), layout="wide")
+st.set_page_config(page_title="HEALTH QUEST — 수행평가 제출", page_icon="📤", layout="wide")
 settings = load_firebase_settings()
 identity = current_identity()
 
 if not settings.enabled or identity is None:
     st.error("Firebase 로그인 후 사용할 수 있는 페이지입니다.")
     st.stop()
+if identity.role == "teacher" and st.session_state.get("hq_teacher_preview") == identity.uid:
+    st.title("수행평가 제출")
+    st.text_area("모둠 최종답안", key="preview_final_answer", value=st.session_state.get("preview_saved_team_draft", ""))
+    st.audio_input("모둠대표 음성 녹음", key="preview_final_audio")
+    st.button("최종답안과 녹음을 교사에게 제출", disabled=True)
+    st.stop()
 if identity.role != "student":
     st.error("학생 계정만 수행평가를 제출할 수 있습니다.")
     st.stop()
 inject_attachment_styles()
-
-
-def show_learning_record(unit=None, submissions=None):
-    st.subheader("내 학습기록 · 엑셀 / PDF", anchor=False)
-    st.caption("앱에 저장한 답안, 성찰, 교사 평가를 단원별 파일에 자동으로 채웁니다.")
-    key = "focused" if unit else "student"
-    if not st.toggle("내 학습기록 열기", key=f"open_learning_record_{key}"):
-        return
-    if not unit:
-        units = list(UNIT_CATALOG)
-        current_unit = st.session_state.get("hq_selected_unit")
-        unit = st.selectbox("학습기록 단원", units, index=units.index(current_unit) if current_unit in units else 0,
-                            key="learning_record_unit")
-    try:
-        backend = get_backend(settings)
-        snapshot = backend.get_learning_snapshot(identity, unit)
-        records = backend.list_student_submissions(identity) if submissions is None else submissions
-        profile = (backend.get_user_profile(identity.uid) or {}) if identity.flower_alias_only else {}
-        render_learning_record(
-            {**snapshot, "student_name": identity.name, "class_id": identity.class_id, "hq_selected_unit": unit},
-            records, key=key, private_labels=(profile.get("roster_name"), profile.get("student_number")),
-        )
-    except Exception:
-        st.warning("통합 학습기록을 불러오지 못했습니다. 다시 시도해 주세요.")
-
 
 def show_receipts(focused_id: str = "") -> None:
     try:
@@ -66,20 +43,18 @@ def show_receipts(focused_id: str = "") -> None:
     except Exception as exc:
         st.error(f"제출 기록을 불러오지 못했습니다. 다시 시도해 주세요. ({type(exc).__name__})")
         return
+    all_records = records
     if focused_id:
-        all_records = records
         records = [item for item in records if item.get("submission_id") == focused_id]
         if not records:
             st.warning("이 계정에서 해당 제출을 확인할 수 없습니다.")
-        elif records[0].get("unit_name") in UNIT_CATALOG:
-            show_learning_record(records[0]["unit_name"], all_records)
     for item in sorted(records, key=lambda value: str(value.get("submitted_at", "")), reverse=True):
         with st.container(border=True):
             invalid_answer = invalid_saved_team_answer(item)
             label = submission_status(item, status_label(item.get("status", "submitted")))
             st.text(f"{item.get('unit_name') or '단원 미입력'} · {label}")
             if item.get("activity") == "final_simulation":
-                st.badge("모둠 답안 미작성" if invalid_answer else "모둠 최종 수행평가",
+                st.badge("모둠 답안 미작성" if invalid_answer else "모의상황실습 최종 제출",
                          color="orange" if invalid_answer else "green")
             if item.get("team_name"):
                 name = item["team_name"]
@@ -92,7 +67,6 @@ def show_receipts(focused_id: str = "") -> None:
                     unit = item.get("unit_name")
                     if unit in UNIT_CATALOG:
                         st.session_state["hq_selected_unit"] = unit
-                    clear_receipt_focus()
                     st.switch_page("app_rag_pbl.py")
             elif item.get("reflection") and (focused_id or item.get("team_member_uids")):
                 with st.expander("모둠이 제출한 답안" if item.get("team_name") else "내가 제출한 답안",
@@ -110,6 +84,25 @@ def show_receipts(focused_id: str = "") -> None:
             st.caption(f"교사 피드백: {redact_access_codes(item.get('teacher_feedback')) or '아직 등록되지 않았습니다.'}")
     if not records and not focused_id:
         st.caption("아직 Firebase에 저장된 제출 기록이 없습니다.")
+    display_unit = records[0].get("unit_name") if focused_id and records else st.session_state.get("hq_selected_unit")
+    if (not focused_id and display_unit in UNIT_CATALOG and not any(
+            item.get("activity") == "final_simulation" and item.get("unit_name") == display_unit for item in records)):
+        st.info("이 단원의 모둠 최종 답안은 아직 제출되지 않았습니다.")
+        if st.button("모의상황실습에서 공동 답안 작성", key="start_missing_team_answer"):
+            st.switch_page("app_rag_pbl.py")
+    if display_unit in UNIT_CATALOG:
+        if st.toggle("개인 통합 학습기록 PDF 보기", key=f"load_student_record_{focused_id}"):
+            try:
+                snapshot = backend.get_learning_snapshot(identity, display_unit)
+                profile = backend.get_user_profile(identity.uid) if identity.flower_alias_only else {}
+                profile = profile or {}
+                render_learning_record(
+                    {**snapshot, "student_name": identity.name, "class_id": identity.class_id, "hq_selected_unit": display_unit},
+                    all_records, key=f"student_{focused_id}", already_open=True,
+                    private_labels=(profile.get("roster_name"), profile.get("student_number")),
+                )
+            except Exception:
+                st.warning("통합 학습기록을 불러오지 못했습니다. 다시 시도해 주세요.")
 
 
 def clear_receipt_focus() -> None:
@@ -117,93 +110,29 @@ def clear_receipt_focus() -> None:
     st.query_params.pop("receipt", None)
 
 
-def show_team_assessment(backend, team, unit) -> None:
-    st.subheader("모둠 최종 수행평가", anchor=False)
-    st.caption(unit)
-    try:
-        receipt = backend.get_team_final_receipt(identity, unit[:200], team.get("team_key", team["name"]))
-        if receipt:
-            st.success("모둠 최종 답안과 녹음을 제출했습니다.")
-            if st.button("모둠 제출과 교사 피드백 보기", type="primary"):
-                st.session_state["hq_receipt_focus"] = receipt
-                st.rerun()
-            return
-        draft = backend.get_team_draft(identity, unit)
-        plan = backend.get_team_simulation_plan(identity, unit)
-    except Exception:
-        st.warning("모둠 답안이나 제출 내역을 불러오지 못했습니다.")
-        st.button("모둠 수행평가 다시 불러오기")
-        return
+def close_team_recording_guide() -> None:
+    st.session_state.pop("hq_team_recording_guide", None)
 
-    scenario = plan.get("scenario") or {}
-    representative = draft["representative_uid"] if draft else plan.get("representative_uid")
-    answer = draft["answer"] if draft else plan.get("shared_answer", "")
-    if not answer:
-        st.info("모의상황실습에서 대표가 모둠 공동 초안을 작성하면 이곳에 표시됩니다.")
-        if st.button("공동 초안 작성으로 이동"):
-            st.switch_page("app_rag_pbl.py")
-        return
 
-    if title := (draft.get("title") if draft else scenario.get("title")):
-        st.caption(title)
-    st.markdown("**녹음하면서 읽을 모둠 답안**")
-    with st.container(height=200, border=True):
-        st.text(redact_access_codes(answer))
+def open_team_recording_guide() -> None:
+    st.session_state["hq_team_recording_guide"] = True
 
-    if identity.uid != representative:
-        st.info("모둠대표가 최종 녹음과 제출을 합니다. 제출 후 이곳에서 교사 피드백을 함께 확인할 수 있습니다.")
-        st.button("대표 제출 여부 확인")
-        return
 
-    revision = plan.get("revision", 0)
-    previous_flow_key = f"ragpbl_team_flow:{identity.uid}:{unit}:{revision}:{scenario.get('id')}"
-    upload = None
-    video = None
-    if draft:
-        st.success("저장한 녹음이 있습니다. 이 녹음으로 바로 제출할 수 있습니다.")
-    else:
-        if issue := team_answer_issue(answer):
-            st.warning(issue)
-            return
-        if copied_example(answer, [scenario.get(key, "") for key in ("pbl_task", "evidence_summary", "hospital_situation")]):
-            st.warning(ORIGINAL_WORK_WARNING)
-            return
-        st.caption("위 답안을 보며 녹음하세요. 기존 WAV·MP3 파일을 첨부해도 됩니다.")
-        key = f"{unit}:{revision}:{scenario.get('id')}"
-        recorded = st.audio_input("모둠 최종 음성 녹음", key=f"team_recording:{key}")
-        attached = st.file_uploader("기존 모둠 녹음 첨부", type=["wav", "mp3"], key=f"team_audio:{key}")
-        audio = recorded if recorded is not None else attached
-        if audio is not None:
-            upload = (audio.name, audio.type or "", audio.getvalue())
-        else:
-            previous = st.session_state.get(previous_flow_key, {})
-            if previous.get("answer") == answer and previous.get("audio"):
-                upload = previous["audio"]
-                st.caption("이전에 녹음한 음성을 이어서 사용합니다.")
-                st.audio(upload[2], format=upload[1] or "audio/wav")
-        video = st.file_uploader("선택 · 모둠 영상 (MP4·WebM, 최대 10 MB)", type=["mp4", "webm"],
-                                 key=f"team_video:{key}")
+def warn_when_team_selected() -> None:
+    if st.session_state.get("hq_attachment_submission_type") == "팀":
+        open_team_recording_guide()
 
-    private = st.checkbox("녹음과 영상에 실명, 학번, 연락처, 접속코드가 없는지 확인했습니다.",
-                          key=f"team_submission_privacy:{unit}:{revision}")
-    if st.button("모둠 답안과 녹음을 교사에게 제출", type="primary", width="stretch",
-                 disabled=not private or (not draft and upload is None)):
-        try:
-            with st.spinner("모둠 답안과 녹음을 교사 제출함에 저장하고 있습니다."):
-                if not draft:
-                    video_upload = (video.name, video.type or "", video.getvalue()) if video else None
-                    backend.save_team_draft(identity, unit, answer, upload, representative,
-                                            revision=revision, video=video_upload)
-                submission_id = backend.submit_team_draft(identity, unit)
-            st.session_state.pop(previous_flow_key, None)
-            st.session_state["hq_final_submission_id"] = submission_id
-            st.session_state["hq_receipt_focus"] = submission_id
-            st.session_state["hq_receipt_success"] = submission_id
-            st.rerun()
-        except (ValueError, PermissionError) as exc:
-            st.error(str(exc))
-        except Exception:
-            st.error("제출을 마치지 못했습니다. 다시 눌러 이미 저장된 녹음이나 제출 기록을 확인할 수 있습니다.")
+
+@st.dialog("모둠 최종 답안 녹음 안내", on_dismiss=close_team_recording_guide)
+def show_team_recording_guide() -> None:
+    st.write("모의상황실습에서 모둠 의견을 모아 공동 초안을 공유하세요.")
+    st.write("이 화면 상단의 **모둠 최종 수행평가**에서 대표가 함께 정리한 최종답안을 확정하고 음성을 녹음해 제출합니다.")
+    if st.button("모의상황실습으로 이동", type="primary"):
+        close_team_recording_guide()
+        st.switch_page("app_rag_pbl.py")
+    if st.button("이 화면에서 자료 첨부 계속"):
+        close_team_recording_guide()
+        st.rerun()
 
 
 focused_receipt = st.session_state.get("hq_receipt_focus", "") or st.query_params.get("receipt", "")
@@ -217,8 +146,7 @@ if focused_receipt:
 
 st.title("수행평가 자료 제출", anchor=False)
 st.caption(identity.name if identity.uses_flower_alias else f"{identity.class_id} · {identity.student_number} {identity.name}")
-show_learning_record()
-st.divider()
+st.caption("공동 초안을 바탕으로 최종답안을 정리하고 대표가 답안을 보며 녹음합니다.")
 st.info("실제 환자의 얼굴·이름·연락처·진료정보가 포함된 파일은 제출하지 마세요.", icon=":material/privacy_tip:")
 if not identity.uses_flower_alias:
     st.download_button(
@@ -231,17 +159,20 @@ assigned_team = None
 if identity.uses_flower_alias:
     st.caption("새 학습지는 아래 별명 양식으로 시작하세요.")
 try:
-    backend = get_backend(settings)
-    assigned_team = backend.get_student_team(identity)
+    assigned_team = get_backend(settings).get_student_team(identity)
 except Exception:
     st.warning("모둠 편성을 가져오지 못했습니다. 팀 자료를 제출하려면 다시 접속해 주세요.")
 if assigned_team:
     st.info(f"내 모둠 · {assigned_team['name']} — {', '.join(assigned_team['aliases'])}")
-    current_unit = st.session_state.get("hq_selected_unit")
-    if current_unit in UNIT_CATALOG:
-        show_team_assessment(backend, assigned_team, current_unit)
 else:
     st.caption("교사가 모둠을 편성하면 여기에 모둠 이름과 모둠원이 표시됩니다. 개인 자료는 지금 제출할 수 있습니다.")
+if assigned_team:
+    try:
+        render_team_performance(get_backend(settings), identity, st.session_state.get("hq_selected_unit"), assigned_team)
+    except Exception:
+        st.warning("모둠 수행평가 기록을 불러오지 못했습니다. 다시 시도해 주세요.")
+st.divider()
+st.subheader("추가 자료 제출")
 if identity.uses_flower_alias:
     st.download_button(
         "개인·모둠 별명 학습지 Excel 받기",
@@ -252,13 +183,16 @@ if identity.uses_flower_alias:
     )
 
 available_types = ["개인", "팀"] if assigned_team else ["개인"]
-st.divider()
-st.subheader("개인·모둠 참고자료 첨부", anchor=False)
 submission_type = st.radio(
-    "참고자료 유형", available_types, horizontal=True, key="hq_attachment_submission_type",
+    "제출 유형", available_types, horizontal=True, key="hq_attachment_submission_type",
+    on_change=warn_when_team_selected,
 )
+if assigned_team:
+    st.button("모둠 최종 녹음 안내", on_click=open_team_recording_guide)
+    if st.session_state.get("hq_team_recording_guide"):
+        show_team_recording_guide()
 if submission_type == "팀":
-    st.caption("모둠 자료는 여기에 첨부할 수 있습니다. 최종 답안과 녹음은 위 ‘모둠 최종 수행평가’에서 제출하세요.")
+    st.caption("이 양식은 모둠 추가 자료용입니다. 최종답안과 녹음은 위쪽 ‘모둠 최종 수행평가’에서 제출하세요.")
 
 with st.form("firebase_submission_form", clear_on_submit=False):
     unit_name = st.text_input(
@@ -278,11 +212,11 @@ with st.form("firebase_submission_form", clear_on_submit=False):
         accept_multiple_files=True,
         help="파일당 문서·이미지·음성 5MB, 텍스트 1MB, 영상 10MB. 한 번에 총 15MB까지 제출할 수 있습니다.",
     )
-    recorded = st.audio_input("개인 참고 녹음", key="individual_reference_audio") if submission_type == "개인" else None
+    recorded = st.audio_input("마이크로 개인 또는 팀 보고를 녹음하세요")
     privacy_checked = True
     if identity.uses_flower_alias:
         privacy_checked = st.checkbox("첨부파일과 녹음·영상에 실명, 학번, 연락처, 접속코드가 없는지 확인했습니다.")
-    submitted = st.form_submit_button("참고자료 제출", type="secondary", width="stretch")
+    submitted = st.form_submit_button("교사에게 안전하게 제출", type="primary", use_container_width=True)
 
 if submitted:
     upload_items: list[tuple[str, str, bytes]] = []

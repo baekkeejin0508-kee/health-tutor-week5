@@ -8,7 +8,6 @@ from firebase_integration import persist_learning_now
 from quest_engine import mission_passed, simulation_ready
 from quest_ai import get_ai_status
 from quest_data import SITE_CONFIG, UNIT_CATALOG
-from school_brand import SCHOOL_LOGO
 from quest_engine import (
     export_submitted_reports_xlsx,
     get_current_scenario_data,
@@ -29,7 +28,7 @@ from quest_ui import (
 
 st.set_page_config(
     page_title=SITE_CONFIG["site_title"],
-    page_icon=str(SCHOOL_LOGO),
+    page_icon="🩺",
     layout="wide",
 )
 
@@ -63,6 +62,10 @@ NAV_SHORT_LABELS = {
 TOP_NAV_LABELS = ["단원 질문", "단계별 실습", "협력·피드백  \n인쇄/PDF"]
 
 current_nav = st.session_state.get("hq_nav_view", NAV_OPTIONS[0])
+five_stage = st.session_state.get("hq_five_stage_flow", False)
+if five_stage:
+    current_nav = NAV_OPTIONS[1 if st.session_state.get("hq_is_pbl_page") else 0]
+    st.session_state["hq_nav_view"] = current_nav
 if current_nav not in NAV_OPTIONS:
     current_nav = NAV_OPTIONS[0]
     st.session_state["hq_nav_view"] = current_nav
@@ -126,14 +129,16 @@ with st.sidebar:
         st.rerun()
 
     _md_html("<hr style='margin: 0.6rem 0; border-color: #E0E7FF;'>")
-    st.session_state["hq_sidebar_nav_radio"] = st.session_state["hq_nav_view"]
-    st.radio(
-        "2. 학습 단계",
-        NAV_OPTIONS,
-        format_func=lambda value: NAV_SHORT_LABELS[value],
-        key="hq_sidebar_nav_radio",
-        on_change=_on_sidebar_nav_change,
-    )
+    if five_stage:
+        from integrated_app_runtime import show_learning_steps
+
+        show_learning_steps()
+    else:
+        st.session_state["hq_sidebar_nav_radio"] = st.session_state["hq_nav_view"]
+        st.radio(
+            "2. 학습 단계", NAV_OPTIONS, format_func=lambda value: NAV_SHORT_LABELS[value],
+            key="hq_sidebar_nav_radio", on_change=_on_sidebar_nav_change,
+        )
 
     _md_html("<hr style='margin: 0.6rem 0; border-color: #E0E7FF;'>")
     sound_val = st.toggle(
@@ -157,10 +162,12 @@ with st.sidebar:
             st.session_state["hq_active_mission_idx"] = 0
             st.session_state["hq_nav_view"] = NAV_OPTIONS[0]
             st.session_state["hq_pending_sound"] = "pop"
+            if five_stage:
+                st.switch_page("app.py")
             st.rerun()
 
     if st.session_state.get("hq_firebase_mode"):
-        st.info("기초·중급·심화 개인 서술은 Firebase에 저장됩니다. 마지막 모의상황실습에서 모둠 답안과 음성 보고를 교사에게 제출하세요.")
+        st.info("개인 활동은 활동지에 자동 저장됩니다. 모의상황실습에서 모둠 초안을 공유하고 수행평가 제출에서 답안과 음성을 제출하세요.")
     else:
         st.info("학습이 끝나면 ‘내 제출용 Excel 받기’로 파일을 저장하고, 선생님이 안내한 제출처에 올리세요.")
 
@@ -221,7 +228,7 @@ if st.session_state.get("hq_firebase_mode"):
     if final_done:
         st.success("모의상황실습 최종 제출까지 완료했습니다. 수행평가 제출 화면에서 교사 평가를 확인하세요.")
     elif ready:
-        st.success("기초·중급·심화를 모두 통과했습니다. 이제 모의상황실습에서 개인 답안과 모둠 음성 보고를 완성하세요.")
+        st.success("기초·중급·심화를 모두 통과했습니다. 모의상황실습에서 개인 답안과 모둠 초안을 작성하세요.")
         if st.button("모의상황실습 시작", key="integrated_simulation_start", type="primary", width="stretch"):
             persist_learning_now()
             st.switch_page("app_rag_pbl.py")
@@ -231,18 +238,24 @@ if st.session_state.get("hq_firebase_mode"):
         if st.button(f"{missing} 학습으로 이동", key="hq_next_learning"):
             st.session_state["hq_active_mission_idx"] = next(i for i, m in enumerate(missions) if not mission_passed(m))
             st.session_state["hq_nav_view"] = NAV_OPTIONS[1]
+            if five_stage:
+                st.switch_page("pbl_practice.py")
             st.rerun()
 
 # 상단 3단계 네비게이션 탭 버튼
-with st.container(key="top_nav_palette"):
-    top_cols = st.columns(3, gap="small")
-    for idx, label in enumerate(NAV_OPTIONS):
-        btn_kind = "primary" if st.session_state["hq_nav_view"] == label else "secondary"
-        with top_cols[idx]:
-            if st.button(TOP_NAV_LABELS[idx], key=f"top_nav_{idx}", type=btn_kind, width="stretch"):
-                st.session_state["hq_nav_view"] = label
-                st.session_state["hq_pending_sound"] = "chime"
-                st.rerun()
+if five_stage:
+    if current_nav == NAV_OPTIONS[0]:
+        st.page_link("pbl_practice.py", label="단계별 PBL 실습 시작", icon=":material/arrow_forward:")
+else:
+    with st.container(key="top_nav_palette"):
+        top_cols = st.columns(3, gap="small")
+        for idx, label in enumerate(NAV_OPTIONS):
+            btn_kind = "primary" if st.session_state["hq_nav_view"] == label else "secondary"
+            with top_cols[idx]:
+                if st.button(TOP_NAV_LABELS[idx], key=f"top_nav_{idx}", type=btn_kind, width="stretch"):
+                    st.session_state["hq_nav_view"] = label
+                    st.session_state["hq_pending_sound"] = "chime"
+                    st.rerun()
 
 _md_html("<hr style='margin: 0.55rem 0 0.95rem 0; border-color: #E0E7FF;'>")
 

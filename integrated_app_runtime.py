@@ -11,7 +11,13 @@ from firebase_integration import (
 )
 from quest_engine import get_current_scenario_data, init_quest_state, simulation_ready
 from quest_data import UNIT_CATALOG
-from school_brand import SCHOOL_LOGO
+
+
+def show_learning_steps():
+    with st.sidebar:
+        st.markdown("**2. 학습 단계**")
+        for path in ("app.py", "pbl_practice.py", "app_rag_pbl.py", "student_submission.py", "student_worksheet.py"):
+            st.page_link(path)
 
 
 def open_simulation() -> None:
@@ -34,7 +40,7 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     """Render the integrated mission-room and simulation application."""
     st.set_page_config(
         page_title="HEALTH QUEST — 통합 간호 PBL",
-        page_icon=str(SCHOOL_LOGO),
+        page_icon=":material/clinical_notes:",
         layout="wide",
     )
 
@@ -54,15 +60,9 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
 
     st.session_state["hq_integrated_mode"] = True
     init_quest_state()
+    preview = False
 
     if identity is not None:
-        st.html("""
-            <style>
-            [data-testid="stSidebarHeader"] [data-testid="stSidebarLogo"] {
-                display: none;
-            }
-            </style>
-        """)
         if identity.uses_access_code:
             st.sidebar.caption(identity.name)
             st.sidebar.button("접속코드 로그아웃", on_click=sign_out_student_code, key="hq_logout_global")
@@ -75,40 +75,65 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
         if identity.role == "student":
             restore_learning_unit(firebase_settings, identity)
         elif identity.role == "teacher":
-            st.navigation([
-                st.Page("teacher_dashboard.py", title="교사 대시보드", icon=":material/dashboard:", default=True),
-            ], position="top").run()
-            return
+            preview = st.session_state.get("hq_teacher_preview") == identity.uid
+            if st.sidebar.button("교사 화면으로 돌아가기" if preview else "학생 화면 미리보기",
+                                 icon=":material/swap_horiz:", key="hq_switch_preview"):
+                for key in list(st.session_state):
+                    if key.startswith(("hq_", "ragpbl_", "rat_", "radio_", "preview_")) and key not in {
+                        "hq_identity", "hq_classroom_cohort", "hq_fixed_student_login_mode",
+                    }:
+                        st.session_state.pop(key)
+                if not preview:
+                    st.session_state["hq_teacher_preview"] = identity.uid
+                st.rerun()
+            if not preview:
+                st.navigation([
+                    st.Page("teacher_dashboard.py", title="교사 대시보드", icon=":material/dashboard:", default=True),
+                ], position="top").run()
+                return
+            st.session_state["hq_firebase_mode"] = False
+            st.session_state["hq_student_label"] = "교사용 미리보기"
+            st.info("교사용 학생 화면 미리보기 · 연습 입력은 이 세션에서만 사용됩니다.")
 
     pages = [
         st.Page(
             "app.py",
-            title="간호 미션룸",
+            title="1. 간호 미션룸" if firebase_settings.enabled else "간호 미션룸",
             icon=":material/clinical_notes:",
             default=True,
         )
     ]
 
+    if firebase_settings.enabled:
+        pages.append(st.Page("pbl_practice.py", title="2. 단계별 PBL 실습", url_path="pbl_practice",
+                             icon=":material/assignment:"))
+
     if firebase_settings.enabled or simulation_ready(get_current_scenario_data()):
         pages.append(
             st.Page(
                 "app_rag_pbl.py",
-                title="모의상황실습",
+                title="3. 모의상황실습" if firebase_settings.enabled else "모의상황실습",
                 icon=":material/biotech:",
             )
         )
 
-    if firebase_settings.enabled and identity is not None and identity.role == "student":
+    if firebase_settings.enabled and identity is not None and (identity.role == "student" or preview):
         pages.append(
             st.Page(
                 "student_submission.py",
-                title="수행평가 제출",
+                title="4. 수행평가 제출",
                 icon=":material/upload_file:",
                 url_path="student_submission",
             )
         )
+        pages.append(st.Page("student_worksheet.py", title="5. 활동지", icon=":material/description:"))
 
     navigation = st.navigation(pages, position="top")
+    if firebase_settings.enabled:
+        st.session_state["hq_five_stage_flow"] = True
+        st.session_state["hq_is_pbl_page"] = navigation.url_path == "pbl_practice"
+        if navigation.url_path not in {"", "pbl_practice"}:
+            show_learning_steps()
     if st.session_state.pop("hq_open_simulation", False) and simulation_ready(get_current_scenario_data()):
         if not st.session_state.get("hq_firebase_sync_error"):
             open_simulation()

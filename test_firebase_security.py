@@ -367,7 +367,8 @@ class FirebaseAuthorizationTest(unittest.TestCase):
             backend.choose_team_simulation_scenario(teammate, "감염관리", {**candidate, "id": "B"})
         transaction.update.assert_called_once_with(ref, {"scenario": candidate})
 
-    def test_shared_answer_is_written_by_the_current_representative_only(self):
+    def test_shared_and_final_answers_are_written_by_the_current_representative_only(self):
+        answer = "환자 상태를 확인하고 관찰한 근거를 정리한 뒤 담당 간호사에게 보고합니다."
         backend = FirebaseBackend.__new__(FirebaseBackend)
         backend.db = Mock()
         backend._firestore = SimpleNamespace(transactional=lambda callback: callback)
@@ -382,11 +383,17 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         backend._team_final_document = Mock(return_value=final_ref)
         other = AppIdentity("other", "", "장미", "student", "1반")
         with self.assertRaises(PermissionError):
-            backend.share_team_answer(other, "감염관리", "공동 답안", revision=2)
+            backend.save_team_collaboration(other, "감염관리", answer, revision=2, shared=True)
         with self.assertRaises(ValueError):
-            backend.share_team_answer(self.student, "감염관리", "공동 답안", revision=1)
-        backend.share_team_answer(self.student, "감염관리", "공동 답안", revision=2)
-        backend.db.transaction.return_value.update.assert_called_once_with(plan_ref, {"shared_answer": "공동 답안"})
+            backend.save_team_collaboration(self.student, "감염관리", answer, revision=1, shared=True)
+        backend.save_team_collaboration(self.student, "감염관리", answer, revision=2, shared=True)
+        update = backend.db.transaction.return_value.update
+        update.assert_called_once_with(plan_ref, {"shared_answer": answer})
+        with self.assertRaises(ValueError):
+            backend.save_team_collaboration(self.student, "감염관리", answer, revision=2, shared=True, final=True)
+        plan_ref.get.return_value.to_dict.return_value["shared_answer"] = answer
+        backend.save_team_collaboration(self.student, "감염관리", answer, revision=2, shared=True, final=True)
+        update.assert_called_with(plan_ref, {"final_answer": answer})
 
     def test_team_final_is_created_once_and_shared_with_submitting_team(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)

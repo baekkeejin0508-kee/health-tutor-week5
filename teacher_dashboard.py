@@ -1,15 +1,11 @@
 """Authenticated teacher-only dashboard for Firebase classroom records."""
 
 import csv
-from colorsys import hls_to_rgb
 from datetime import datetime, timezone
 from inspect import Parameter, signature
 from io import BytesIO, StringIO
-import hashlib
 
 import streamlit as st
-from school_brand import SCHOOL_LOGO
-import altair as alt
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
@@ -20,8 +16,7 @@ from firebase_integration import (
     LEAD_TEACHER_EMAIL, PRODUCTION_GOOGLE_CLASSROOM, current_identity, get_backend, load_firebase_settings,
 )
 from quest_data import UNIT_CATALOG
-from learning_record_view import render_learning_record
-from submission_views import inject_attachment_styles, render_original_file, submission_status
+from submission_views import inject_attachment_styles, render_learning_record, render_original_file, render_worksheet_actions, submission_status
 from student_access import (
     MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
     record_uses_access_code, team_display_name,
@@ -68,7 +63,7 @@ def read_access_codes_csv(data):
     return rows
 
 
-st.set_page_config(page_title="HEALTH QUEST — 교사 대시보드", page_icon=str(SCHOOL_LOGO), layout="wide")
+st.set_page_config(page_title="HEALTH QUEST — 교사 대시보드", page_icon="📋", layout="wide")
 settings = load_firebase_settings()
 identity = current_identity()
 
@@ -257,325 +252,364 @@ if code_mode:
                 for item in sessions]
 st.caption("학생 로그인 방식 · 개별 접속코드" if code_mode else "학생 로그인 방식 · Google")
 
-if code_mode:
-    with st.expander("저장한 접속코드 CSV를 엑셀로 변환"):
-        st.caption("이미 받은 접속코드 CSV를 올려 엑셀 파일로 저장하세요. 학생 코드는 그대로 사용할 수 있습니다.")
-        uploaded_codes = st.file_uploader("발급용 접속코드 CSV", type=["csv"])
-        if uploaded_codes is not None:
+view = st.segmented_control("교사 메뉴", ["학급 현황", "제출·평가", "학급 관리"], default="학급 현황", key="teacher_view")
+if view == "학급 현황" or view is None:
+    from classroom_overview import render_classroom_overview
+
+    render_classroom_overview(backend, identity, settings, students, sessions, submissions)
+    st.stop()
+
+if view == "학급 관리":
+    if code_mode:
+        with st.expander("저장한 접속코드 CSV를 엑셀로 변환"):
+            st.caption("이미 받은 접속코드 CSV를 올려 엑셀 파일로 저장하세요. 학생 코드는 그대로 사용할 수 있습니다.")
+            uploaded_codes = st.file_uploader("발급용 접속코드 CSV", type=["csv"])
+            if uploaded_codes is not None:
+                try:
+                    saved_codes = read_access_codes_csv(uploaded_codes.getvalue())
+                except (UnicodeError, csv.Error):
+                    st.error("CSV 파일을 읽지 못했습니다. 앱에서 다운로드한 발급용 CSV를 선택해 주세요.")
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.download_button(
+                        f"기존 접속코드 {len(saved_codes)}개 엑셀(.xlsx) 다운로드",
+                        access_codes_workbook(saved_codes),
+                        file_name="HEALTH_QUEST_개별접속코드.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        on_click="ignore",
+                    )
+        with st.expander("학생 접속코드 발급 및 꽃 별명 확인"):
+            st.caption("학생에게는 접속코드만 전달하세요. 배부 표식은 교사가 명단과 접속코드를 대조할 때 사용합니다. 실명과 표식의 대응은 학교 내부 명부에만 기록하세요.")
+            if st.session_state.pop("hq_aliases_normalized", False):
+                st.success("다섯 반의 꽃 별명 정리를 마쳤습니다. 아래에서 배부 표식과 새 별명을 확인하세요.")
+            st.caption("예전에 배정한 별명도 5개 반에서 겹치지 않게 정리할 수 있습니다. 학생 접속코드와 배부 표식은 그대로 사용할 수 있습니다.")
+            if st.button("전체 학급 꽃 별명 중복 정리", key="normalize_student_aliases"):
+                try:
+                    backend.normalize_student_aliases(identity)
+                except Exception:
+                    st.error("꽃 별명을 정리하지 못했습니다. 다시 시도해 주세요.")
+                else:
+                    st.session_state["hq_aliases_normalized"] = True
+                    st.rerun()
+            with st.form("issue_student_codes"):
+                class_id = st.selectbox("발급할 학급", settings.class_ids)
+                count = st.number_input("발급 수", min_value=1, max_value=MAX_CODES_PER_CLASS, value=1,
+                                        help=f"학급별 최대 {MAX_CODES_PER_CLASS}명까지 발급할 수 있습니다.")
+                issue = st.form_submit_button("개별 접속코드 일괄 발급", type="primary")
+            if issue:
+                try:
+                    st.session_state["issued_student_codes"] = backend.issue_student_access_codes(
+                        identity, class_id, int(count)
+                    )
+                except ValueError as exc:
+                    st.error(str(exc))
+                except Exception:
+                    st.error("접속코드를 발급하지 못했습니다. Firebase 연결을 확인하고 다시 시도해 주세요.")
+            alias_class = st.selectbox("기존 접속코드 별명을 배정할 학급", settings.class_ids)
+            if st.button("기존 코드의 미배정 꽃 별명 채우기", key="assign_pending_aliases"):
+                try:
+                    assigned_count = backend.assign_pending_aliases(identity, alias_class)
+                    st.success(f"꽃 별명 {assigned_count}개를 배정했습니다. 아래 배부 표식으로 확인하세요.")
+                except Exception:
+                    st.error("기존 코드의 꽃 별명을 배정하지 못했습니다.")
+
             try:
-                saved_codes = read_access_codes_csv(uploaded_codes.getvalue())
-            except (UnicodeError, csv.Error):
-                st.error("CSV 파일을 읽지 못했습니다. 앱에서 다운로드한 발급용 CSV를 선택해 주세요.")
-            except ValueError as exc:
-                st.error(str(exc))
-            else:
+                roster = sorted(backend.list_access_roster(identity),
+                                key=lambda item: (item["class_id"], distribution_mark(item["uid"])))
+            except Exception:
+                roster = []
+                st.error("배부 표식과 별명 목록을 불러오지 못했습니다.")
+            if roster:
+                st.dataframe([
+                    {"학급": row["class_id"], "배부 표식": distribution_mark(row["uid"]),
+                     "꽃 별명": row.get("alias") or "선택 전",
+                     "만료일": row["expires_at"].date().isoformat()}
+                    for row in roster
+                ], hide_index=True)
+                roster_by_uid = {row["uid"]: row for row in roster}
+                now = datetime.now(timezone.utc)
+                active_uids = [
+                    row["uid"] for row in roster
+                    if row["class_id"] in settings.class_ids and row["expires_at"] > now
+                ]
+                if active_uids:
+                    with st.form("replace_all_student_codes"):
+                        st.subheader("전체 학생 접속코드 재발급")
+                        st.caption(
+                            f"기존 학생 {len(active_uids)}명의 새 접속코드를 엑셀 또는 CSV 파일로 받습니다. "
+                            "배부 표식, 별명, 학습 기록과 제출물은 유지됩니다."
+                        )
+                        confirm_all = st.checkbox("대상 학생 모두의 기존 코드가 즉시 중단됨을 확인했습니다.")
+                        replace_all = st.form_submit_button(f"{len(active_uids)}명 접속코드 재발급")
+                    if replace_all and not confirm_all:
+                        st.warning("전체 학생의 기존 코드 중단을 확인해 주세요.")
+                    elif replace_all:
+                        try:
+                            st.session_state["issued_student_codes"] = backend.reissue_student_access_codes(
+                                identity, active_uids,
+                            )
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        except Exception:
+                            st.error("전체 코드를 재발급하지 못했습니다. Firebase 연결을 확인해 주세요.")
+                        else:
+                            st.success("새 코드가 준비됐습니다. 아래에서 엑셀 또는 CSV 파일을 다운로드하세요.")
+                with st.form("replace_student_code"):
+                    selected_uid = st.selectbox(
+                        "코드를 분실한 학생", list(roster_by_uid),
+                        format_func=lambda uid: (
+                            f"{roster_by_uid[uid]['class_id']} · {roster_by_uid[uid].get('alias') or '별명 선택 전'} · {distribution_mark(uid)}"
+                        ),
+                    )
+                    confirmed = st.checkbox("기존 코드 사용이 즉시 중단됨을 확인했습니다.")
+                    replace = st.form_submit_button("접속코드 재발급")
+                if replace and not confirmed:
+                    st.warning("기존 코드 중단을 확인해 주세요.")
+                elif replace:
+                    try:
+                        st.session_state["issued_student_codes"] = [backend.reissue_student_access_code(identity, selected_uid)]
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    except Exception:
+                        st.error("코드를 재발급하지 못했습니다.")
+            if codes := st.session_state.get("issued_student_codes"):
+                st.warning("접속코드 파일을 지금 저장하세요. ‘접속코드’ 열의 값만 각 학생에게 개별 전달하세요.")
+                aliases = {distribution_mark(row["uid"]): row.get("alias") for row in roster}
+                st.table([{**row, "꽃 별명": aliases.get(row["배부 표식"]) or "미배정"} for row in codes])
                 st.download_button(
-                    f"기존 접속코드 {len(saved_codes)}개 엑셀(.xlsx) 다운로드",
-                    access_codes_workbook(saved_codes),
+                    f"접속코드 {len(codes)}개 엑셀(.xlsx) 다운로드",
+                    access_codes_workbook(codes),
                     file_name="HEALTH_QUEST_개별접속코드.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     type="primary",
                     on_click="ignore",
                 )
-    with st.expander("학생 접속코드 발급 및 꽃 별명 확인"):
-        st.caption("학생에게는 접속코드만 전달하세요. 배부 표식은 교사가 명단과 접속코드를 대조할 때 사용합니다. 실명과 표식의 대응은 학교 내부 명부에만 기록하세요.")
-        if st.session_state.pop("hq_aliases_normalized", False):
-            st.success("다섯 반의 꽃 별명 정리를 마쳤습니다. 아래에서 배부 표식과 새 별명을 확인하세요.")
-        st.caption("예전에 배정한 별명도 5개 반에서 겹치지 않게 정리할 수 있습니다. 학생 접속코드와 배부 표식은 그대로 사용할 수 있습니다.")
-        if st.button("전체 학급 꽃 별명 중복 정리", key="normalize_student_aliases"):
-            try:
-                backend.normalize_student_aliases(identity)
-            except Exception:
-                st.error("꽃 별명을 정리하지 못했습니다. 다시 시도해 주세요.")
-            else:
-                st.session_state["hq_aliases_normalized"] = True
-                st.rerun()
-        with st.form("issue_student_codes"):
-            class_id = st.selectbox("발급할 학급", settings.class_ids)
-            count = st.number_input("발급 수", min_value=1, max_value=MAX_CODES_PER_CLASS, value=1,
-                                    help=f"학급별 최대 {MAX_CODES_PER_CLASS}명까지 발급할 수 있습니다.")
-            issue = st.form_submit_button("개별 접속코드 일괄 발급", type="primary")
-        if issue:
-            try:
-                st.session_state["issued_student_codes"] = backend.issue_student_access_codes(
-                    identity, class_id, int(count)
-                )
-            except ValueError as exc:
-                st.error(str(exc))
-            except Exception:
-                st.error("접속코드를 발급하지 못했습니다. Firebase 연결을 확인하고 다시 시도해 주세요.")
-        alias_class = st.selectbox("기존 접속코드 별명을 배정할 학급", settings.class_ids)
-        if st.button("기존 코드의 미배정 꽃 별명 채우기", key="assign_pending_aliases"):
-            try:
-                assigned_count = backend.assign_pending_aliases(identity, alias_class)
-                st.success(f"꽃 별명 {assigned_count}개를 배정했습니다. 아래 배부 표식으로 확인하세요.")
-            except Exception:
-                st.error("기존 코드의 꽃 별명을 배정하지 못했습니다.")
-
+                buffer = StringIO()
+                writer = csv.DictWriter(buffer, fieldnames=ACCESS_CODE_COLUMNS)
+                writer.writeheader()
+                writer.writerows(codes)
+                st.download_button(f"접속코드 {len(codes)}개 CSV 다운로드", buffer.getvalue().encode("utf-8-sig"),
+                                   file_name="HEALTH_QUEST_개별접속코드.csv", mime="text/csv")
+                if st.button("코드 표시 닫기"):
+                    st.session_state.pop("issued_student_codes", None)
+                    st.rerun()
+    with st.expander("모둠 편성 관리"):
+        st.caption("접속한 학생을 꽃 별명 순으로 정렬해 4명씩 편성합니다. 인원에 따라 5~6명으로 조정됩니다.")
+        team_class = st.selectbox("모둠을 편성할 학급", settings.class_ids)
+        if code_mode:
+            logged_in = {row.get("uid") for row in students}
+            class_students = {row["uid"]: row["alias"] for row in roster
+                              if row["class_id"] == team_class and row.get("alias") and row["uid"] in logged_in
+                              and row["expires_at"] > datetime.now(timezone.utc)}
+        else:
+            class_students = {row["uid"]: row["display_name"] if alias_mode else f"{row['student_number']} {row['display_name']}" for row in students
+                              if row.get("class_id") == team_class and row.get("uid")
+                              and row.get("student_number") and row.get("display_name")}
         try:
-            roster = sorted(backend.list_access_roster(identity),
-                            key=lambda item: (item["class_id"], distribution_mark(item["uid"])))
+            teams = backend.list_class_teams(identity, team_class)
         except Exception:
-            roster = []
-            st.error("배부 표식과 별명 목록을 불러오지 못했습니다.")
-        if roster:
-            st.dataframe([
-                {"학급": row["class_id"], "배부 표식": distribution_mark(row["uid"]),
-                 "꽃 별명": row.get("alias") or "선택 전",
-                 "만료일": row["expires_at"].date().isoformat()}
-                for row in roster
-            ], hide_index=True)
-            roster_by_uid = {row["uid"]: row for row in roster}
-            now = datetime.now(timezone.utc)
-            active_uids = [
-                row["uid"] for row in roster
-                if row["class_id"] in settings.class_ids and row["expires_at"] > now
-            ]
-            if active_uids:
-                with st.form("replace_all_student_codes"):
-                    st.subheader("전체 학생 접속코드 재발급")
-                    st.caption(
-                        f"기존 학생 {len(active_uids)}명의 새 접속코드를 엑셀 또는 CSV 파일로 받습니다. "
-                        "배부 표식, 별명, 학습 기록과 제출물은 유지됩니다."
+            st.error("모둠 명단을 가져오지 못했습니다.")
+        else:
+            team_labels = class_team_labels(settings.class_ids, team_class, teams)
+            if st.button("미편성 학생 자동으로 모둠 편성", type="primary", key="auto_arrange"):
+                try:
+                    created, remaining = backend.arrange_class_teams(identity, team_class)
+                    st.toast(f"{created}개 모둠 편성 · 대기 {remaining}명", icon=":material/groups:")
+                    st.rerun()
+                except Exception:
+                    st.error("자동 모둠 편성을 저장하지 못했습니다.")
+            if teams:
+                st.dataframe([
+                    {"모둠 이름": team_labels[name], "모둠원": ", ".join(team["aliases"])}
+                    for name, team in teams.items()
+                ], hide_index=True)
+            if len(class_students) < 4:
+                st.info("이 학급에 접속한 학생이 4명 이상이면 모둠을 만들 수 있습니다.")
+            else:
+                used_labels = set(team_labels.values())
+                names = list(teams) + [name for name in class_team_names(settings.class_ids, team_class)
+                                       if name not in used_labels and name not in teams]
+                team_name = st.selectbox("모둠 이름 선택", names, key=f"team_name_{team_class}",
+                                         format_func=lambda name: team_labels.get(name, name))
+                assigned = {uid for name, team in teams.items() if name != team_name for uid in team["member_uids"]}
+                eligible = [uid for uid in class_students if uid not in assigned]
+                current = teams.get(team_name, {}).get("member_uids", [])
+                with st.form(f"save_team_{team_class}_{team_name}"):
+                    selected = st.multiselect(
+                        "모둠원 꽃 별명" if alias_mode else "모둠원 학번·이름", eligible,
+                        default=[uid for uid in current if uid in eligible],
+                        format_func=class_students.__getitem__, max_selections=6,
                     )
-                    confirm_all = st.checkbox("대상 학생 모두의 기존 코드가 즉시 중단됨을 확인했습니다.")
-                    replace_all = st.form_submit_button(f"{len(active_uids)}명 접속코드 재발급")
-                if replace_all and not confirm_all:
-                    st.warning("전체 학생의 기존 코드 중단을 확인해 주세요.")
-                elif replace_all:
+                    save_team = st.form_submit_button("모둠 편성 저장", type="primary")
+                if save_team:
                     try:
-                        st.session_state["issued_student_codes"] = backend.reissue_student_access_codes(
-                            identity, active_uids,
-                        )
+                        backend.save_class_team(identity, team_class, team_name, selected)
+                        st.toast(f"{team_name} 모둠을 저장했습니다.")
+                        st.rerun()
                     except ValueError as exc:
                         st.error(str(exc))
                     except Exception:
-                        st.error("전체 코드를 재발급하지 못했습니다. Firebase 연결을 확인해 주세요.")
-                    else:
-                        st.success("새 코드가 준비됐습니다. 아래에서 엑셀 또는 CSV 파일을 다운로드하세요.")
-            with st.form("replace_student_code"):
-                selected_uid = st.selectbox(
-                    "코드를 분실한 학생", list(roster_by_uid),
-                    format_func=lambda uid: (
-                        f"{roster_by_uid[uid]['class_id']} · {roster_by_uid[uid].get('alias') or '별명 선택 전'} · {distribution_mark(uid)}"
-                    ),
-                )
-                confirmed = st.checkbox("기존 코드 사용이 즉시 중단됨을 확인했습니다.")
-                replace = st.form_submit_button("접속코드 재발급")
-            if replace and not confirmed:
-                st.warning("기존 코드 중단을 확인해 주세요.")
-            elif replace:
-                try:
-                    st.session_state["issued_student_codes"] = [backend.reissue_student_access_code(identity, selected_uid)]
-                except ValueError as exc:
-                    st.error(str(exc))
-                except Exception:
-                    st.error("코드를 재발급하지 못했습니다.")
-        if codes := st.session_state.get("issued_student_codes"):
-            st.warning("접속코드 파일을 지금 저장하세요. ‘접속코드’ 열의 값만 각 학생에게 개별 전달하세요.")
-            aliases = {distribution_mark(row["uid"]): row.get("alias") for row in roster}
-            st.table([{**row, "꽃 별명": aliases.get(row["배부 표식"]) or "미배정"} for row in codes])
-            st.download_button(
-                f"접속코드 {len(codes)}개 엑셀(.xlsx) 다운로드",
-                access_codes_workbook(codes),
-                file_name="HEALTH_QUEST_개별접속코드.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                on_click="ignore",
-            )
-            buffer = StringIO()
-            writer = csv.DictWriter(buffer, fieldnames=ACCESS_CODE_COLUMNS)
-            writer.writeheader()
-            writer.writerows(codes)
-            st.download_button(f"접속코드 {len(codes)}개 CSV 다운로드", buffer.getvalue().encode("utf-8-sig"),
-                               file_name="HEALTH_QUEST_개별접속코드.csv", mime="text/csv")
-            if st.button("코드 표시 닫기"):
-                st.session_state.pop("issued_student_codes", None)
-                st.rerun()
-with st.expander("모둠 편성 관리"):
-    st.caption("접속한 학생을 꽃 별명 순으로 정렬해 4명씩 편성합니다. 인원에 따라 5~6명으로 조정됩니다.")
-    team_class = st.selectbox("모둠을 편성할 학급", settings.class_ids)
-    if code_mode:
-        logged_in = {row.get("uid") for row in students}
-        class_students = {row["uid"]: row["alias"] for row in roster
-                          if row["class_id"] == team_class and row.get("alias") and row["uid"] in logged_in
-                          and row["expires_at"] > datetime.now(timezone.utc)}
-    else:
-        class_students = {row["uid"]: row["display_name"] if alias_mode else f"{row['student_number']} {row['display_name']}" for row in students
-                          if row.get("class_id") == team_class and row.get("uid")
-                          and row.get("student_number") and row.get("display_name")}
-    try:
-        teams = backend.list_class_teams(identity, team_class)
-    except Exception:
-        st.error("모둠 명단을 가져오지 못했습니다.")
-    else:
-        team_labels = class_team_labels(settings.class_ids, team_class, teams)
-        if st.button("미편성 학생 자동으로 모둠 편성", type="primary", key="auto_arrange"):
-            try:
-                created, remaining = backend.arrange_class_teams(identity, team_class)
-                st.toast(f"{created}개 모둠 편성 · 대기 {remaining}명", icon=":material/groups:")
-                st.rerun()
-            except Exception:
-                st.error("자동 모둠 편성을 저장하지 못했습니다.")
-        if teams:
-            st.dataframe([
-                {"모둠 이름": team_labels[name], "모둠원": ", ".join(team["aliases"])}
-                for name, team in teams.items()
-            ], hide_index=True)
-        if len(class_students) < 4:
-            st.info("이 학급에 접속한 학생이 4명 이상이면 모둠을 만들 수 있습니다.")
-        else:
-            used_labels = set(team_labels.values())
-            names = list(teams) + [name for name in class_team_names(settings.class_ids, team_class)
-                                   if name not in used_labels and name not in teams]
-            team_name = st.selectbox("모둠 이름 선택", names, key=f"team_name_{team_class}",
-                                     format_func=lambda name: team_labels.get(name, name))
-            assigned = {uid for name, team in teams.items() if name != team_name for uid in team["member_uids"]}
-            eligible = [uid for uid in class_students if uid not in assigned]
-            current = teams.get(team_name, {}).get("member_uids", [])
-            with st.form(f"save_team_{team_class}_{team_name}"):
-                selected = st.multiselect(
-                    "모둠원 꽃 별명" if alias_mode else "모둠원 학번·이름", eligible,
-                    default=[uid for uid in current if uid in eligible],
-                    format_func=class_students.__getitem__, max_selections=6,
-                )
-                save_team = st.form_submit_button("모둠 편성 저장", type="primary")
-            if save_team:
-                try:
-                    backend.save_class_team(identity, team_class, team_name, selected)
-                    st.toast(f"{team_name} 모둠을 저장했습니다.")
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(str(exc))
-                except Exception:
-                    st.error("모둠 편성을 저장하지 못했습니다.")
+                        st.error("모둠 편성을 저장하지 못했습니다.")
+    st.stop()
 
-metric_cols = st.columns(4)
-metric_cols[0].metric("등록 학생", len(students), border=True)
-metric_cols[1].metric("학습 기록", len(sessions), border=True)
-metric_cols[2].metric("수행평가 제출", len(submissions), border=True)
-metric_cols[3].metric(
-    "평가 대기",
-    sum(1 for item in submissions if item.get("status") in {"submitted", "reviewing"}),
-    border=True,
-)
+with st.container(horizontal=True):
+    selected_class = st.selectbox("학급", ["전체", *settings.class_ids])
+    selected_unit = st.selectbox("단원", ["전체", *UNIT_CATALOG])
+    search_name = st.text_input("꽃 별명·학생 이름·모둠 검색").strip().casefold()
 
-filter_cols = st.columns(3)
-selected_class = filter_cols[0].selectbox("학급", ["전체", *settings.class_ids])
-selected_status = filter_cols[1].selectbox(
-    "상태", ["전체", "submitted", *REVIEW_STATUSES], format_func=status_label,
-)
-search_name = filter_cols[2].text_input(
-    "꽃 별명 또는 학생 이름·학번 검색" if alias_mode and not code_mode else
-    "꽃 별명 검색" if code_mode else "학생 이름·학번 검색"
-)
+category = st.segmented_control(
+    "자료 유형", ["모둠 최종 제출", "모둠 추가 자료", "개인 제출", "학생별 활동지", "모둠별 활동지"],
+    default="모둠 최종 제출",
+) or "모둠 최종 제출"
+student_profiles = {student["uid"]: student for student in students if student.get("uid")}
 
-def matches_student(item, name_field):
-    uid = item.get("student_uid") or item.get("uid")
-    profile = student_profiles.get(uid, {})
-    identity_text = (
-        f"{item.get(name_field, '')} {'' if code_mode else item.get('student_number', '')} "
-        f"{profile.get('roster_name', '')} {profile.get('student_number', '')} "
-        f"{item.get('team_name', '')} {item.get('team_members', '')}"
-    )
+
+def matches_filters(item, unit_field):
+    profile = student_profiles.get(item.get("student_uid"), {})
+    name_fields = ("student_name", "team_name", "team_members")
+    names = [str(item.get(field) or "") for field in name_fields]
+    if not code_mode:
+        names.extend(str(profile.get(field) or "") for field in ("roster_name", "student_number"))
     return (
         (selected_class == "전체" or item.get("class_id") == selected_class)
-        and search_name.strip().casefold() in identity_text.casefold()
+        and (selected_unit == "전체" or item.get(unit_field) == selected_unit)
+        and search_name in " ".join(names).casefold()
     )
 
 
-student_profiles = {student["uid"]: student for student in students if student.get("uid")}
-with st.expander("등록 학생과 개인 성장기록"):
-    filtered_students = [student for student in students if matches_student(student, "display_name")]
-    if filtered_students:
-        st.dataframe([
-            {"학급": s.get("class_id"),
-             **({} if code_mode else {"학번": s.get("student_number")}),
-             **({"등록 이름": s.get("roster_name")} if alias_mode and not code_mode else {}),
-             ("꽃 별명" if alias_mode else "이름"): s.get("display_name"),
-             "학습 단원 수": sum(record.get("student_uid") == s.get("uid") for record in sessions)}
-            for s in filtered_students
-        ], hide_index=True)
-    else:
-        st.info("조건에 맞는 등록 학생이 없습니다.")
-    filtered_sessions = [session for session in sessions if matches_student(session, "student_name")]
-    for record in sorted(filtered_sessions, key=lambda item: str(item.get("updated_at", "")), reverse=True):
-        student_number = "" if code_mode else f"{record.get('student_number', '')} "
-        label = f"{record.get('class_id', '')} · {student_number}{record.get('student_name', '')} · {record.get('hq_selected_unit', '')}"
-        with st.expander(label):
-            uid = record.get("student_uid")
-            record_unit = record.get("hq_selected_unit", "")
-            report_key = hashlib.sha256(f"{uid}:{record_unit}".encode()).hexdigest()[:16]
-            profile = student_profiles.get(uid, {})
-            related = [item for item in submissions if
-                       item.get("unit_name") == record_unit and uid and
-                       (item.get("student_uid") == uid or uid in item.get("team_member_uids", []))]
-            if st.toggle("개인 통합 학습기록 · 엑셀 / PDF", key=f"learning_record_{report_key}"):
-                render_learning_record(record, related, key=report_key, teacher=True,
-                                       private_labels=(profile.get("roster_name"), profile.get("student_number")))
-            answers = record.get("hq_submissions") or {}
-            for mission_id, result in answers.items():
-                st.caption(record.get("mission_titles", {}).get(mission_id, mission_id))
-                st.text(redact_access_codes(result.get("rationale", "")))
-                st.caption("통과" if result.get("is_correct") else "재도전")
-                if reflection := (record.get("hq_reflections") or {}).get(mission_id):
-                    st.text(redact_access_codes(reflection))
-            if not answers:
-                st.caption("저장된 단계별 서술이 아직 없습니다.")
-            if record.get("ragpbl_review"):
-                st.badge("개인 모의상황실습 작성 완료", color="green")
-                for field, title in (
-                    ("problem", "문제 정의"), ("hypothesis", "가설"), ("action_plan", "해결안"),
-                    ("evidence", "수업 근거"), ("evaluation", "평가와 성찰"),
-                ):
-                    if answer := record.get(f"ragpbl_{field}"):
-                        st.caption(title)
-                        st.text(redact_access_codes(answer))
+def record_label(item, unit_field):
+    return " · ".join(str(value) for value in (
+        item.get("class_id"), item.get("team_name") or item.get("student_name"), item.get(unit_field),
+    ) if value)
 
-filtered = []
-for item in submissions:
-    if not matches_student(item, "student_name"):
-        continue
-    actual_status = "revision_requested" if invalid_saved_team_answer(item) else item.get("status")
-    if selected_status != "전체" and actual_status != selected_status:
-        continue
-    filtered.append(item)
 
-st.subheader(f"제출 자료 {len(filtered)}건", anchor=False)
-finals = [item for item in filtered if item.get("activity") == "final_simulation" and not invalid_saved_team_answer(item)]
-voice_count = sum(
-    any(str(file.get("content_type", "")).startswith("audio/") for file in item.get("files", []))
-    for item in finals
-)
-st.caption(f"모의상황실습 최종 제출 {len(finals)}건 · 음성 첨부 {voice_count}건")
-st.subheader("평가 총점 그래프")
-scores_for_chart = [
-    {"제출물": f"{item.get('class_id', '')} · {item.get('team_name') or item.get('student_name', '')} · "
-               f"{item.get('unit_name', '')} · {item['submission_id'][:8]}",
-     "학생·모둠": f"{item.get('class_id', '')} · {item.get('team_name') or item.get('student_name', '')}",
-     "총점": item["rubric_score"], "점수 상태": "최종 반영" if item.get("status") == "evaluated" else "검토 점수"}
-    for item in filtered if item.get("rubric_score") is not None and not invalid_saved_team_answer(item)
+def submission_kind(item):
+    if item.get("activity") == "final_simulation":
+        return "모둠 최종 제출"
+    return "모둠 추가 자료" if item.get("submission_type") == "팀" else "개인 제출"
+
+
+if category == "학생별 활동지":
+    recent = sorted((row for row in sessions if matches_filters(row, "hq_selected_unit")),
+                    key=lambda row: str(row.get("updated_at", "")), reverse=True)
+    if not recent:
+        st.info("조건에 맞는 학생 활동지가 없습니다. 학생이 학습을 저장하면 활동지가 표시됩니다.")
+        st.stop()
+    index = st.selectbox("학생과 단원", range(len(recent)), index=None,
+                         format_func=lambda idx: record_label(recent[idx], "hq_selected_unit"))
+    if index is not None:
+        record = recent[index]
+        uid = record.get("student_uid")
+        related = [item for item in submissions if uid and (
+            item.get("student_uid") == uid or uid in item.get("team_member_uids", [])
+        )]
+        profile = student_profiles.get(uid, {})
+        render_learning_record(record, related, key="teacher_growth", teacher=True, already_open=True,
+                               private_labels=(profile.get("roster_name"), profile.get("student_number")))
+    st.stop()
+
+if category == "모둠별 활동지":
+    group_class = selected_class if selected_class != "전체" else st.selectbox("활동지 학급", settings.class_ids)
+    class_submissions = [row for row in submissions if row.get("class_id") == group_class and row.get("team_name")]
+    try:
+        roster_teams = backend.list_class_teams(identity, group_class)
+        named_teams = class_team_labels(settings.class_ids, group_class, roster_teams)
+    except Exception:
+        roster_teams, named_teams = {}, {}
+        st.warning("현재 모둠 편성을 불러오지 못했습니다. 저장된 모둠 제출 기록을 확인할 수 있습니다.")
+    team_search_names = {name: " ".join(roster_teams[key].get("aliases") or []) for key, name in named_teams.items()}
+    for row in class_submissions:
+        name = row["team_name"]
+        team_search_names[name] = f"{team_search_names.get(name, '')} {row.get('team_members') or ''}"
+    teams = sorted(name for name, aliases in team_search_names.items() if search_name in f"{name} {aliases}".casefold())
+    if not teams:
+        st.info("조건에 맞는 모둠이 없습니다.")
+        st.stop()
+    group_name = st.selectbox("활동지 모둠", teams, index=None)
+    if not group_name:
+        st.stop()
+    unit_options = [*UNIT_CATALOG, *sorted({row["unit_name"] for row in class_submissions
+                    if row.get("unit_name") and row["unit_name"] not in UNIT_CATALOG})]
+    group_unit = selected_unit if selected_unit != "전체" else st.selectbox("활동지 단원", unit_options)
+    team_key = next((key for key, label in named_teams.items() if label == group_name), None)
+    team = roster_teams.get(team_key, {})
+    team_plan = {}
+    if team_key is not None:
+        try:
+            team_plan = backend.get_teacher_team_simulation_plan(identity, group_class, group_unit, team_key)
+        except Exception:
+            st.warning("모둠 실습 초안을 불러오지 못했습니다.")
+    group_records = [row for row in class_submissions if row["team_name"] == group_name and row.get("unit_name") == group_unit]
+    final = next((row for row in group_records if row.get("activity") == "final_simulation"), {})
+    group_uids = team.get("member_uids") or final.get("team_member_uids") or []
+    aliases = dict(zip(group_uids, team.get("aliases") or (final.get("team_members") or "").split(", ")))
+    fields = [
+        ("모둠", group_name), ("학급과 단원", f"{group_class} · {group_unit}"),
+        ("모둠원", ", ".join(aliases.values())), ("모둠대표", aliases.get(team_plan.get("representative_uid")) or final.get("student_name")),
+    ]
+    scenario = team_plan.get("scenario") or {}
+    fields.extend([
+        ("모의상황실습", scenario.get("title") or final.get("simulation_title") or "미선택"),
+        ("실습 상황", scenario.get("hospital_situation") or "기록 없음"),
+        ("공동 초안", team_plan.get("shared_answer") or "미작성"),
+        ("모둠 최종답안", displayed_submission_answer(final) if final else team_plan.get("final_answer") or "미제출"),
+    ])
+    if not final:
+        fields.append(("제출 상태", "미제출"))
+    for key, label in (("contributions", "공유 의견"), ("final_suggestions", "보완 의견")):
+        for uid, answer in (team_plan.get(key) or {}).items():
+            if uid in aliases:
+                fields.append((f"{aliases[uid]} · {label}", answer))
+    unit_progress = {row["student_uid"]: row for row in sessions if row.get("student_uid") in group_uids
+                     and row.get("class_id") == group_class and row.get("hq_selected_unit") == group_unit}
+    for uid, alias in aliases.items():
+        record = unit_progress.get(uid, {})
+        passed = sum(bool(result.get("is_correct")) for result in (record.get("hq_submissions") or {}).values())
+        practice = "작성 완료" if record.get("ragpbl_review") else "작성 중" if record.get("ragpbl_discovery") else "기록 없음"
+        fields.append(("성장 활동", f"{alias} · 단계별 실습 {passed}/3 통과 · 모의상황실습 {practice}"))
+    for row in group_records:
+        assessment = submission_status(row, status_label(row.get("status") or "submitted"))
+        score = row.get("rubric_score")
+        if score is not None and not invalid_saved_team_answer(row):
+            assessment += f" · {score}/100점"
+        fields.append((f"{submission_kind(row)} · 교사 평가", f"{assessment}\n{row.get('teacher_feedback') or '피드백 없음'}"))
+    st.subheader(f"{group_class} · {group_name} 활동지", anchor=False)
+    render_worksheet_actions([(label, redact_access_codes(value)) for label, value in fields],
+                             key="teacher_team_worksheet", team=True)
+    st.stop()
+
+selected_status = st.selectbox("평가 상태", ["전체", "submitted", *REVIEW_STATUSES], format_func=status_label)
+available_teams = sorted({row["team_name"] for row in submissions if row.get("team_name")
+                          and matches_filters(row, "unit_name") and submission_kind(row) == category})
+selected_team = st.selectbox("모둠", ["전체", *available_teams]) if available_teams else "전체"
+filtered = [
+    row for row in submissions if matches_filters(row, "unit_name") and submission_kind(row) == category
+    and (selected_team == "전체" or row.get("team_name") == selected_team)
+    and (selected_status == "전체" or selected_status == (
+        "revision_requested" if invalid_saved_team_answer(row) else row.get("status")
+    ))
 ]
-if scores_for_chart:
-    people = sorted({row["학생·모둠"] for row in scores_for_chart})
-    colors = []
-    for name in people:
-        hue = int(hashlib.sha256(name.encode()).hexdigest()[:6], 16) / 16 ** 6
-        rgb = hls_to_rgb(hue, 0.41, 0.65)
-        colors.append("#" + "".join(f"{round(value * 255):02x}" for value in rgb))
-    chart = alt.Chart(alt.Data(values=scores_for_chart)).mark_bar().encode(
-        x=alt.X("총점:Q", scale=alt.Scale(domain=[0, 100])),
-        y=alt.Y("제출물:N", title=None),
-        color=alt.Color("학생·모둠:N", scale=alt.Scale(domain=people, range=colors), legend=None),
-        opacity=alt.Opacity("점수 상태:N", scale=alt.Scale(domain=["검토 점수", "최종 반영"], range=[0.53, 1])),
-        tooltip=["학생·모둠:N", "총점:Q", "점수 상태:N"],
-    )
-    st.altair_chart(chart, width="stretch")
-else:
-    st.caption("항목별 채점을 저장하면 총점이 여기에 표시됩니다.")
+st.subheader(f"{category} · {len(filtered)}건", anchor=False)
+ordered = sorted(filtered, key=lambda row: str(row.get("submitted_at", "")), reverse=True)
+labels = {
+    row["submission_id"]: f"{record_label(row, 'unit_name')} · {row['submission_id'][:8]}" for row in ordered
+}
+selected = None
+if ordered:
+    st.dataframe([
+        {"학급": row.get("class_id"), "학생·모둠": row.get("team_name") or row.get("student_name"),
+         "단원": row.get("unit_name"), "평가 상태": submission_status(row, status_label(row.get("status") or "submitted")),
+         "총점": row.get("rubric_score") if not invalid_saved_team_answer(row) else None,
+         "첨부": len(row.get("files") or [])} for row in ordered
+    ], hide_index=True, width="stretch", alt="선택한 유형의 제출 목록")
+    selected = st.selectbox("열어 볼 제출물", list(labels), index=None, key="teacher_selected_submission",
+                            format_func=labels.__getitem__, placeholder="학생·모둠과 단원으로 제출물을 선택하세요")
 
-st.caption("원본 첨부파일에는 10분 동안 열 수 있는 주소가 발급됩니다. 주소를 공유하지 마세요.")
-for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "")), reverse=True):
+for item in ordered:
+    if item.get("submission_id") != selected:
+        continue
     submission_id = str(item.get("submission_id", ""))
     invalid_answer = invalid_saved_team_answer(item)
     if item.get("activity") == "final_simulation":
@@ -639,6 +673,9 @@ for item in sorted(filtered, key=lambda record: str(record.get("submitted_at", "
             st.caption(" · ".join(f"{label} {rubric_scores.get(key, 0)}/25" for key, label, _ in RUBRICS[rubric_id][1]))
 
         locked = item.get("status") == "evaluated" and not is_lead_teacher
+        quick = st.toggle("총점과 피드백만 입력", key=f"quick_grade_{submission_id}")
+        if not quick:
+            continue
         with st.form(f"feedback_{submission_id}"):
             score = st.slider("평가 총점", 0, 100, int(item.get("rubric_score") or 0), disabled=bool(rubric_scores),
                               help="항목별 채점을 저장한 뒤에는 루브릭 팝업에서 점수를 수정합니다.")

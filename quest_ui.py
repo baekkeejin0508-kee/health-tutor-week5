@@ -1542,8 +1542,8 @@ def render_collaboration_and_growth():
     if st.session_state.get("hq_firebase_mode"):
         from firebase_integration import current_identity, get_backend
 
-        st.subheader("모의상황실습과 모둠 수행평가")
-        st.info("기초·중급·심화 통과 후 ‘모의상황실습’에서 개인 답안과 모둠 공동 초안을 작성하세요. 대표는 ‘수행평가 제출’에서 공동 답안을 보며 녹음하고 제출합니다.")
+        st.subheader("모의상황실습과 모둠 음성 제출")
+        st.info("기초·중급·심화 통과 후 상단 ‘모의상황실습’에서 개인 답안을 작성하세요. 이어서 모둠원들과 답안을 비교하고 함께 녹음해 제출할 수 있습니다.")
         if st.button("내 제출 기록과 교사 피드백 보기", type="primary"):
             st.switch_page("student_submission.py")
         team_alias = ""

@@ -13,7 +13,9 @@ import json
 import os
 import re
 import uuid
-from pathlib import PurePosixPath
+from base64 import b64encode
+from functools import cache
+from pathlib import Path, PurePosixPath
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -758,6 +760,17 @@ class FirebaseBackend:
             return {}
         return self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
 
+    def get_teacher_team_simulation_plan(self, teacher: AppIdentity, class_id: str, unit_name: str, team_key: str) -> dict:
+        require_role(teacher, "teacher")
+        if class_id not in self.settings.class_ids:
+            raise ValueError("학급을 선택하세요.")
+        teams = self.list_class_teams(teacher, class_id)
+        if team_key not in teams:
+            return {}
+        scope = dataclasses.replace(teacher, class_id=class_id, login_method=self.settings.student_login_mode)
+        team = {**teams[team_key], "team_key": team_key, "name": team_key}
+        return self._team_plan_document(scope, unit_name, team).get().to_dict() or {}
+
     def confirm_team_representative(self, identity, unit_name, representative_uid):
         team = self.get_student_team(identity)
         if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
@@ -819,6 +832,43 @@ class FirebaseBackend:
 
         choose(self.db.transaction())
 
+    def save_team_collaboration(self, identity, unit_name, answer, *, revision, shared=False, final=False):
+        team = self.get_student_team(identity)
+        if not team:
+            raise PermissionError("편성된 모둠원만 답안을 작성할 수 있습니다.")
+        answer = answer.strip()
+        if ACCESS_CODE.search(answer) or len(answer) > 5000:
+            raise ValueError("접속코드 없이 5,000자 이내로 작성하세요.")
+        if shared:
+            if issue := team_answer_issue(answer):
+                raise ValueError(issue)
+        elif not answer:
+            raise ValueError("공동 답안에 반영할 의견을 작성하세요.")
+        ref = self._team_plan_document(identity, unit_name, team)
+        final_ref = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
+
+        @self._firestore.transactional
+        def save(transaction):
+            plan = ref.get(transaction=transaction).to_dict() or {}
+            submission = final_ref.get(transaction=transaction).to_dict()
+            if submission and not invalid_saved_team_answer(submission):
+                raise ValueError("이 단원의 모둠 최종답안이 이미 제출되었습니다.")
+            if plan.get("revision", 0) != revision or not plan.get("scenario"):
+                raise ValueError("모둠 상황이 바뀌었습니다. 상황을 다시 확인하세요.")
+            if final and not plan.get("shared_answer"):
+                raise ValueError("먼저 모의상황실습에서 공동 초안을 공유하세요.")
+            if shared:
+                if plan.get("representative_uid") != identity.uid:
+                    raise PermissionError("모둠대표가 공동 초안과 최종답안을 확정합니다.")
+                transaction.update(ref, {"final_answer" if final else "shared_answer": answer})
+            else:
+                field = "final_suggestions" if final else "contributions"
+                contributions = dict(plan.get(field) or {})
+                contributions[identity.uid] = answer
+                transaction.update(ref, {field: contributions})
+
+        save(self.db.transaction())
+
     def get_team_draft(self, identity: AppIdentity, unit_name: str):
         team = self.get_student_team(identity)
         if team:
@@ -831,48 +881,19 @@ class FirebaseBackend:
                 return draft
         return None
 
-    def share_team_answer(self, identity: AppIdentity, unit_name: str, answer: str, *, revision=0):
-        from answer_quality import ACCESS_CODE
-
-        answer = answer.strip()
-        if len(answer) > 5000 or ACCESS_CODE.search(answer):
-            raise ValueError("공동 답안의 글자 수와 개인정보를 확인하세요.")
-        team = self.get_student_team(identity)
-        if not team:
-            raise PermissionError("모둠에 배정된 학생만 참여할 수 있습니다.")
-        ref = self._team_plan_document(identity, unit_name, team)
-        final = self._team_final_document(identity, unit_name, team.get("team_key", team["name"]))
-
-        @self._firestore.transactional
-        def share(transaction):
-            plan = ref.get(transaction=transaction).to_dict() or {}
-            if plan.get("representative_uid") != identity.uid:
-                raise PermissionError("확정된 모둠대표만 공동 답안을 공유할 수 있습니다.")
-            if plan.get("revision", 0) != revision or not plan.get("scenario"):
-                raise ValueError("현재 모둠 상황을 다시 확인하세요.")
-            submission = final.get(transaction=transaction).to_dict()
-            if submission and not invalid_saved_team_answer(submission):
-                raise ValueError("최종 제출된 모둠은 공동 답안을 변경할 수 없습니다.")
-            if plan.get("shared_answer", "") != answer:
-                transaction.update(ref, {"shared_answer": answer})
-
-        share(self.db.transaction())
-
     def save_team_draft(self, identity, unit_name, answer, audio, representative_uid, *, revision=0, video=None):
-        if identity.uid != representative_uid:
-            raise PermissionError("확정된 모둠대표만 최종 답안과 녹음을 저장할 수 있습니다.")
         team = self.get_student_team(identity)
         if not team or not 4 <= len(team["member_uids"]) <= 6 or representative_uid not in team["member_uids"]:
             raise ValueError("4~6명 모둠에서 대표자를 선택해 주세요.")
         plan = self._team_plan_document(identity, unit_name, team).get().to_dict() or {}
-        if (plan.get("representative_uid") != representative_uid or not plan.get("scenario")
+        if (identity.uid != representative_uid or plan.get("representative_uid") != representative_uid or not plan.get("scenario")
                 or plan.get("revision", 0) != revision):
             raise ValueError("먼저 모둠대표와 공통 실습 상황을 확정해 주세요.")
-        if plan.get("shared_answer", "").strip() != answer.strip():
-            raise ValueError("공유 답안이 바뀌었습니다. 최신 답안을 확인하고 제출해 주세요.")
         title = plan["scenario"]["title"]
         if issue := team_answer_issue(answer):
             raise ValueError(issue)
+        if plan.get("final_answer") and plan["final_answer"] != answer.strip():
+            raise ValueError("모둠 최종답안이 바뀌었습니다. 확정한 답안을 확인해 주세요.")
         filename, content_type, data = audio
         content_type = normalize_upload_type(filename, content_type)
         error = validate_upload(filename, content_type, len(data))
@@ -1187,6 +1208,23 @@ class FirebaseBackend:
         submissions = [item.to_dict() for item in self._collection("submissions").stream()]
         return {"users": users, "sessions": sessions, "submissions": submissions}
 
+    def _attendance_document(self, teacher, class_id, day):
+        require_role(teacher, "teacher")
+        if class_id not in self.settings.class_ids:
+            raise ValueError("학급을 선택하세요.")
+        key = hashlib.sha256(f"{self.settings.student_login_mode}:{class_id}:{day.isoformat()}".encode()).hexdigest()
+        return self._collection("class_attendance").document(key)
+
+    def get_class_absences(self, teacher, class_id, day):
+        record = self._attendance_document(teacher, class_id, day).get().to_dict()
+        return set(record["absent_uids"]) if record else None
+
+    def save_class_absences(self, teacher, class_id, day, absent_uids):
+        self._attendance_document(teacher, class_id, day).set({
+            "class_id": class_id, "date": day.isoformat(), "absent_uids": sorted(set(absent_uids)),
+            "updated_at": self._firestore.SERVER_TIMESTAMP,
+        })
+
     def save_teacher_feedback(
         self,
         identity: AppIdentity,
@@ -1306,78 +1344,61 @@ def sign_out_student_code() -> None:
         st.session_state["hq_classroom_cohort"] = cohort
 
 
+@cache
+def _school_emblem_uri() -> str:
+    # Emblem reused from the HEALTH QUEST presentation demo.
+    return "data:image/png;base64," + b64encode(Path(__file__).with_name("school_emblem.png").read_bytes()).decode("ascii")
+
+
 def _render_login_landing(settings: FirebaseSettings) -> None:
-    from pathlib import Path
-
-    from school_brand import SCHOOL_NAME, school_logo_html
-
-    st.html(Path(__file__).with_name("login_landing.css").read_text(encoding="utf-8"))
+    st.html(Path(__file__).with_name("login_landing.css"))
     with st.container(key="hq_login_landing"):
-        branding, sign_in = st.columns([1, 1], gap=None, vertical_alignment="center")
-        with branding:
+        intro, entry = st.columns(2, gap=None, vertical_alignment="top")
+        with intro:
             st.html(f"""
                 <section class="hq-login-hero">
-                    <div class="hq-login-brand">
-                        {school_logo_html(60)}
-                        <span><strong>HEALTH QUEST</strong><small>{SCHOOL_NAME}</small></span>
-                    </div>
-                    <h1>간호탐구 <span class="hq-login-title-tail">PBL수업</span></h1>
-                    <p>간호 미션을 풀고, 모의상황에서 모둠과 함께 <br>판단 근거를 나누고 실습하세요.</p>
+                  <div class="hq-login-brand">
+                    <img src="{_school_emblem_uri()}" alt="서울의료보건고등학교 교표" width="65" height="65">
+                    <div><strong>HEALTH QUEST</strong><span>서울의료보건고등학교</span></div>
+                  </div>
+                  <h1><span>간호탐구</span> <span>PBL수업</span></h1>
+                  <p>간호 미션을 풀고, 모의상황에서 모둠과 함께 판단 근거를 나누고 실습하세요.</p>
                 </section>
             """)
-        with sign_in.container(key="hq_login_panel"):
+        with entry.container(key="hq_login_panel"):
             st.header("수업공간 입장", anchor=False)
-            student, teacher = st.tabs(["학생", "교사"])
-            with student:
-                _render_mobile_login_methods(settings.student_login_mode)
-                _render_student_sign_in(settings)
-            with teacher:
-                st.write("담당 학급의 진도, 제출 파일과 수행평가를 확인하세요.")
-                if st.button("Google 계정으로 교사 로그인", type="primary", width="stretch"):
-                    st.login("google")
+            student_tab, teacher_tab = st.tabs(["학생", "교사"])
+            _render_login_options(settings, student_tab, teacher_tab)
 
 
-def _render_mobile_login_methods(login_mode: str) -> None:
-    options = (
-        ("access_code", "개인 접속코드", "https://health-quest-firebase-2026.streamlit.app/"),
-        ("google", "Google 계정", "https://health-tutor-week5-health-quest-goole-2026.streamlit.app/"),
-    )
-    methods = "".join(
-        f'<span aria-current="page">{label}</span>' if mode == login_mode
-        else f'<a href="{url}" target="_top">{label}</a>'
-        for mode, label, url in options
-    )
-    st.html(f'<nav class="hq-login-methods" aria-label="학생 로그인 방법">{methods}</nav>')
-
-
-def _render_student_sign_in(settings: FirebaseSettings) -> None:
-    if settings.student_login_mode != "access_code":
-        st.write("학교에서 수업에 사용하는 Google 계정으로 로그인하세요.")
-        if st.button("Google 계정으로 학생 로그인", type="primary", width="stretch"):
+def _render_login_options(settings, student_tab, teacher_tab) -> None:
+    with student_tab:
+        if settings.student_login_mode == "access_code":
+            st.caption("새 수업에서 받은 개인 접속코드를 입력하세요.")
+            with st.form("student_access_login", clear_on_submit=True, border=False):
+                code = st.text_input("개별 접속코드", type="password", max_chars=35, placeholder="개인 접속코드 입력")
+                submitted = st.form_submit_button("학생 로그인", type="primary", width="stretch")
+            if submitted:
+                submitted_hash = code_digest(code)
+                try:
+                    match = get_backend(settings).find_student_access(submitted_hash) if submitted_hash else None
+                except Exception:
+                    st.error("접속코드를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+                else:
+                    if not match or match[1]["expires_at"] <= datetime.now(timezone.utc):
+                        st.error("접속코드가 올바르지 않거나 사용 기간이 끝났습니다.")
+                    else:
+                        sign_out_student_code()
+                        st.session_state["hq_access_credentials"] = (match[0], submitted_hash)
+                        st.rerun()
+        else:
+            st.write("학생은 학교에서 안내받은 Google 계정으로 들어갑니다.")
+            if st.button("Google 계정으로 학생 로그인", type="primary", width="stretch"):
+                st.login("google")
+    with teacher_tab:
+        st.write("교사는 등록된 Google 계정으로 들어갑니다.")
+        if st.button("Google 계정으로 교사 로그인", type="primary", width="stretch"):
             st.login("google")
-        return
-
-    if settings.classroom_cohort == PRODUCTION_CLASSROOM:
-        st.caption("새 수업에서 받은 개인 접속코드를 입력하세요.")
-    else:
-        st.caption("선생님에게 받은 개인 접속코드를 입력하세요.")
-    with st.form("student_access_login", clear_on_submit=True, border=False):
-        code = st.text_input("개별 접속코드", type="password", max_chars=35, placeholder="개인 접속코드 입력")
-        submitted = st.form_submit_button("학생 로그인", type="primary", width="stretch")
-    if not submitted:
-        return
-    submitted_hash = code_digest(code)
-    try:
-        match = get_backend(settings).find_student_access(submitted_hash) if submitted_hash else None
-    except Exception:
-        st.error("접속코드를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
-        return
-    if not match or match[1]["expires_at"] <= datetime.now(timezone.utc):
-        st.error("접속코드가 올바르지 않거나 사용 기간이 끝났습니다.")
-        return
-    sign_out_student_code()
-    st.session_state["hq_access_credentials"] = (match[0], submitted_hash)
-    st.rerun()
 
 
 def require_authenticated_identity(settings: FirebaseSettings) -> AppIdentity | None:
