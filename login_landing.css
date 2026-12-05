@@ -140,7 +140,7 @@
 @media (max-width: 760px) {
   [data-testid="stMainBlockContainer"]:has(.st-key-hq_login_landing) {
     padding-inline: clamp(.75rem, 4vw, 1.5rem);
-    padding-top: 3.25rem;
+    padding-top: 4.75rem;
   }
   .st-key-hq_login_landing {
     --hq-login-mobile-gutter: clamp(1rem, 5.5vw, 1.65rem);
@@ -157,13 +157,13 @@
   }
   .hq-login-hero {
     min-height: auto;
-    padding: 1.2rem var(--hq-login-mobile-gutter);
+    padding: 1.35rem var(--hq-login-mobile-gutter) 1.15rem;
   }
   .hq-login-brand { gap: .65rem; }
-  .hq-login-brand img { width: 3rem; height: 3rem; padding: 4px; }
+  .hq-login-brand img { flex: none; width: 3rem; height: 3rem; padding: 4px; }
   .hq-login-brand strong { font-size: 1rem; }
   .hq-login-hero h1 {
-    margin: .8rem 0 .45rem;
+    margin: .9rem 0 .5rem;
     font-size: clamp(1.48rem, 6.5vw, 2.5rem);
     line-height: 1.14;
     white-space: nowrap;
