@@ -16,6 +16,7 @@ from firebase_integration import (
     LEAD_TEACHER_EMAIL, PRODUCTION_GOOGLE_CLASSROOM, current_identity, get_backend, load_firebase_settings,
 )
 from quest_data import UNIT_CATALOG
+from professor_review import review_session
 from submission_views import inject_attachment_styles, render_learning_record, render_original_file, render_worksheet_actions, submission_status
 from student_access import (
     MAX_CODES_PER_CLASS, class_team_labels, class_team_names, code_digest, distribution_mark,
@@ -73,7 +74,8 @@ if not settings.enabled or identity is None or identity.role != "teacher":
 
 st.title("교사 평가 대시보드", anchor=False)
 inject_attachment_styles()
-is_lead_teacher = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
+read_only = review_session()
+is_lead_teacher = not read_only and identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
 if is_lead_teacher:
     st.badge("대표교사 · 최종 점수 확정 가능", color="green")
 st.caption(f"{identity.name} 교사 · 담당 학급 {len(settings.class_ids)}개")
@@ -90,12 +92,12 @@ except Exception as exc:
     st.caption(f"오류 유형: {type(exc).__name__}")
     st.stop()
 
-feedback_parameters = signature(backend.save_teacher_feedback).parameters
+feedback_parameters = {} if read_only else signature(backend.save_teacher_feedback).parameters
 rubric_save_available = "rubric_scores" in feedback_parameters or any(
     parameter.kind is Parameter.VAR_KEYWORD for parameter in feedback_parameters.values()
 )
 restart_message = "이 서버가 이전 평가 코드를 사용 중입니다. 입력한 점수와 피드백을 메모한 뒤 Streamlit 서버를 재시작해 주세요."
-if not rubric_save_available:
+if not rubric_save_available and not read_only:
     st.warning(restart_message)
 
 
@@ -245,11 +247,14 @@ if code_mode:
     ]
     sessions = [{**item, "student_name": current_names.get(item.get("student_uid"), item.get("student_name", ""))}
                 for item in sessions]
-view = st.segmented_control("교사 메뉴", ["학급 현황", "제출·평가", "학급 관리"], default="학급 현황", key="teacher_view")
+teacher_menu = ["학급 현황", "제출·평가"]
+if not read_only:
+    teacher_menu.append("학급 관리")
+view = st.segmented_control("교사 메뉴", teacher_menu, default="학급 현황", key="teacher_view")
 if view == "학급 현황" or view is None:
     from classroom_overview import render_classroom_overview
 
-    render_classroom_overview(backend, identity, settings, students, sessions, submissions)
+    render_classroom_overview(backend, identity, settings, students, sessions, submissions, read_only=read_only)
     st.stop()
 
 if view == "학급 관리":
@@ -655,15 +660,21 @@ for item in ordered:
 
         if invalid_answer:
             continue
-        st.button(
-            "루브릭 기준 열기 · 항목별 채점", key=f"rubric_{submission_id}", type="primary",
-            on_click=lambda selected=submission_id: st.session_state.update(hq_active_rubric=selected),
-        )
         rubric_id = rubric_for_submission(item)
         details = item.get("rubric_details") or {}
         rubric_scores = details.get("scores") if details.get("id") == rubric_id else None
         if rubric_scores:
             st.caption(" · ".join(f"{label} {rubric_scores.get(key, 0)}/25" for key, label, _ in RUBRICS[rubric_id][1]))
+        if read_only:
+            if item.get("rubric_score") is not None:
+                st.caption(f"평가 총점 {item['rubric_score']}/100점")
+            if item.get("teacher_feedback"):
+                st.text(redact_access_codes(item["teacher_feedback"]))
+            continue
+        st.button(
+            "루브릭 기준 열기 · 항목별 채점", key=f"rubric_{submission_id}", type="primary",
+            on_click=lambda selected=submission_id: st.session_state.update(hq_active_rubric=selected),
+        )
 
         locked = item.get("status") == "evaluated" and not is_lead_teacher
         quick = st.toggle("총점과 피드백만 입력", key=f"quick_grade_{submission_id}")
@@ -691,7 +702,7 @@ for item in ordered:
 if not filtered:
     st.info("조건에 맞는 제출 자료가 없습니다.")
 
-if active_rubric := st.session_state.get("hq_active_rubric"):
+if not read_only and (active_rubric := st.session_state.get("hq_active_rubric")):
     selected_item = next((item for item in filtered if item.get("submission_id") == active_rubric), None)
     if selected_item:
         show_rubric_dialog(selected_item)

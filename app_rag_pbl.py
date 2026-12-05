@@ -634,13 +634,13 @@ elif discovery and visible in (None, 2):
     else:
         st.caption("각 상황의 임상 단서와 PBL 과제를 비교한 뒤, 내가 가장 깊이 해결해 보고 싶은 상황을 고르세요.")
     cards = st.container(key="ragpbl_scenarios").columns(3, gap="medium")
-    for column, item in zip(cards, discovery.scenarios):
-        with column.container(border=True, height="stretch"):
-            st.badge(f"상황 {item.id}", color="green")
+    for index, (column, item) in enumerate(zip(cards, discovery.scenarios)):
+        with column.container(border=True, height="stretch", key=f"hq_scenario_card_{index}"):
+            st.badge(f"상황 {item.id}", color=("blue", "orange", "yellow")[index])
             st.subheader(item.title)
-            st.markdown(item.hospital_situation)
-            st.markdown(item.pbl_task)
-            with st.expander(f"상황 {item.id}의 단서와 단원 근거"):
+            st.write(item.hospital_situation)
+            st.caption(item.pbl_task)
+            with st.expander(f"상황 {item.id} 단서와 근거"):
                 for clue in item.clinical_clues:
                     st.markdown(f"- {clue}")
                 st.caption("연결할 개념 · " + " · ".join(item.concepts_to_use))
@@ -649,13 +649,13 @@ elif discovery and visible in (None, 2):
             selected = not identity and st.session_state.ragpbl_selected_id == item.id
             button_label = f"상황 {item.id} 선택"
             if identity:
-                button_label = f"상황 {item.id}로 모둠 실습 시작"
+                button_label = f"상황 {item.id} 선택"
             elif selected:
                 button_label = "선택됨"
             if st.button(
                 button_label,
                 key=f"ragpbl_select_{item.id}",
-                type="primary" if selected else "secondary",
+                type="primary",
                 icon=":material/check_circle:" if selected else ":material/arrow_forward:",
                 width="stretch",
             ):
@@ -721,8 +721,9 @@ if scenario and visible in (None, 3):
     for key, value in st.session_state.ragpbl_saved_answer.items():
         st.session_state.setdefault(key, value)
     st.header("3. 선택한 상황의 PBL 해결안 작성", icon=":material/edit_note:")
-    with st.container(border=True):
-        st.badge(f"선택 상황 {scenario.id}", color="green")
+    scenario_index = {"A": 0, "B": 1, "C": 2}.get(scenario.id, 0)
+    with st.container(border=True, key=f"hq_selected_scenario_{scenario_index}"):
+        st.badge(f"선택 상황 {scenario.id}", color=("blue", "orange", "yellow")[scenario_index])
         st.subheader(scenario.title)
         st.markdown(scenario.hospital_situation)
         st.info(scenario.pbl_task, title="PBL 핵심 과제", icon=":material/target:")

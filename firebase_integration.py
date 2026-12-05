@@ -1319,7 +1319,10 @@ class FirebaseBackend:
 
 
 def get_backend(settings: FirebaseSettings | None = None) -> FirebaseBackend:
-    return FirebaseBackend(settings or load_firebase_settings())
+    from professor_review import ReadOnlyClassroom, review_session
+
+    backend = FirebaseBackend(settings or load_firebase_settings())
+    return ReadOnlyClassroom(backend) if review_session() else backend
 
 
 def current_identity() -> AppIdentity | None:

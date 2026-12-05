@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -56,6 +57,33 @@ def _open_teacher_submission(at, submission_id, *, individual=False):
 
 
 class IntegratedAppTest(unittest.TestCase):
+    def test_professor_login_uses_live_dashboard_in_read_only_mode(self):
+        backend = Mock()
+        backend.list_teacher_dashboard.return_value = {"users": [], "sessions": [], "submissions": []}
+        backend.list_access_roster.return_value = []
+        backend.get_class_absences.return_value = None
+        account, password = "review-fixture-identifier", "fixture-passphrase"
+        verifier = sha256(f"{account}\0{password}".encode()).hexdigest()
+        at = AppTest.from_file("app_firebase.py", default_timeout=30)
+        at.secrets["firebase"] = {"enabled": True}
+        at.query_params["review"] = "1"
+        with (patch("professor_review.REVIEW_VERIFIER", verifier),
+              patch("firebase_integration.FirebaseBackend", return_value=backend)):
+            at.run()
+            self.assertFalse(at.exception)
+            backend.list_teacher_dashboard.assert_not_called()
+            at.text_input[0].set_value(account)
+            at.text_input[1].set_value(password)
+            next(button for button in at.button if button.label == "평가용으로 입장").click().run()
+            self.assertFalse(at.exception)
+            self.assertIn("교사 평가 대시보드", [title.value for title in at.title])
+            self.assertEqual(backend.list_teacher_dashboard.call_args.args[0].uid, "health-quest-professor-review")
+            self.assertFalse(any(button.label == "출결 저장" for button in at.button))
+            with patch("professor_review.REVIEW_EXPIRY", datetime.now(timezone.utc) - timedelta(seconds=1)):
+                at.run()
+            self.assertIn("교수님 평가용 로그인", [title.value for title in at.title])
+            backend.list_teacher_dashboard.assert_called_once()
+
     def test_class_rank_prefers_first_try_then_earlier_completion(self):
         unit = next(iter(UNIT_CATALOG))
         mission = UNIT_CATALOG[unit]["scenarios"][0]["missions"][0]["id"]

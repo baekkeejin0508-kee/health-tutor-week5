@@ -229,17 +229,19 @@ if course_home:
     with st.container(border=True, gap="small", key="hq_course_progress"):
         st.subheader(_unit_display_name(st.session_state["hq_selected_unit"]), anchor=False)
         st.progress(sum(completed) / len(missions), text=f"내 진도 · {sum(completed)} / {len(missions)} 완료")
+    mission_columns = st.columns(3, gap="small")
     for i, (level, mission) in enumerate(zip(levels, missions)):
         card_state = "active" if i == next_index else "done" if completed[i] else "locked"
-        with st.container(border=True, gap="small", key=f"hq_mission_card_{i}_{card_state}"):
-            detail, action = st.columns([3, 1], vertical_alignment="center")
+        with mission_columns[i].container(border=True, gap="small", height="stretch",
+                                          key=f"hq_mission_card_{i}_{card_state}"):
             status = "완료" if completed[i] else "도전 가능" if i == next_index else "앞 단계 완료 후 열림"
             marker = "check_circle" if completed[i] else "play_circle" if i == next_index else "lock"
-            detail.badge(f"{level} · {status}", color="green" if i <= next_index else "gray",
-                         icon=f":material/{marker}:")
-            detail.markdown(f"**{mission['title'].split('] ', 1)[-1]}**")
+            st.badge(f"{level} · {status}", color=("blue", "orange", "yellow")[i],
+                     icon=f":material/{marker}:")
+            st.markdown(f"**{mission['title'].split('] ', 1)[-1]}**")
+            st.space("stretch")
             action_label = "다시 보기" if completed[i] else "시작" if i == next_index else "잠김"
-            if action.button(action_label, key=f"home_mission_{i}",
+            if st.button(action_label, key=f"home_mission_{i}",
                              type="primary" if i == next_index else "secondary",
                              icon=":material/arrow_forward:" if i == next_index else None,
                              disabled=i > next_index, width="stretch"):

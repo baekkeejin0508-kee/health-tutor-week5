@@ -589,6 +589,8 @@ def _save_report_entry(report_entry: dict, identity_fields: tuple[str, ...]) -> 
 
 def save_individual_progress_to_teacher() -> dict | None:
     """현재 학생의 개인 질문·미션 서술을 개인 평가용 기록으로 저장하거나 갱신합니다."""
+    if st.session_state.get("hq_teacher_preview"):
+        return None
     if st.session_state.get("hq_firebase_mode"):
         from firebase_integration import persist_learning_now
 

@@ -5,12 +5,15 @@ from pathlib import Path
 import streamlit as st
 
 from firebase_integration import (
+    AppIdentity,
+    PRODUCTION_CLASSROOM,
     load_firebase_settings,
     persist_current_learning_state,
     require_authenticated_identity,
     restore_learning_unit,
     sign_out_student_code,
 )
+from professor_review import REVIEW_UID, exit_review, require_review_login, review_session
 from quest_engine import get_current_scenario_data, init_quest_state, simulation_ready
 from quest_data import UNIT_CATALOG
 
@@ -62,19 +65,32 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     if firebase_required and not firebase_settings.enabled:
         st.error("Firebase 설정을 확인해 주세요. 학생 자료 보호를 위해 로그인 화면을 열 수 없습니다.")
         st.stop()
-    identity = require_authenticated_identity(firebase_settings)
+    reviewer = classroom_cohort == PRODUCTION_CLASSROOM and (
+        review_session() or st.query_params.get("review") == "1"
+    )
+    if reviewer:
+        st.html(Path(__file__).with_name("classroom_theme.css"))
+        require_review_login(classroom_cohort)
+        identity = AppIdentity(REVIEW_UID, "", "평가용 교수님", "teacher")
+        st.session_state["hq_identity"] = identity.as_dict()
+    else:
+        identity = require_authenticated_identity(firebase_settings)
     st.session_state["hq_classroom_cohort"] = classroom_cohort
     if student_login_mode:
         st.session_state["hq_fixed_student_login_mode"] = student_login_mode
 
-    if identity is not None:
+    if identity is not None and not reviewer:
         st.html(Path(__file__).with_name("classroom_theme.css"))
     st.session_state["hq_integrated_mode"] = True
     init_quest_state()
     preview = False
 
     if identity is not None:
-        if identity.uses_access_code:
+        if reviewer:
+            st.sidebar.caption("교수님 평가용 · 조회 전용")
+            if st.sidebar.button("평가용 로그아웃", key="hq_logout_global"):
+                exit_review()
+        elif identity.uses_access_code:
             st.sidebar.caption(identity.name)
             st.sidebar.button("접속코드 로그아웃", on_click=sign_out_student_code, key="hq_logout_global")
         else:

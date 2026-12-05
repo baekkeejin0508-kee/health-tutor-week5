@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from answer_quality import copied_example, displayed_submission_answer, invalid_saved_team_answer, team_answer_issue
 
 from firebase_integration import (
@@ -26,6 +26,28 @@ from student_access import (
 
 
 class FirebaseAuthorizationTest(unittest.TestCase):
+    def test_professor_backend_blocks_writes_and_other_identities(self):
+        from professor_review import REVIEW_UID, ReadOnlyClassroom
+
+        backend = Mock()
+        reviewer = AppIdentity(REVIEW_UID, "", "평가용 교수님", "teacher")
+        ordinary_teacher = AppIdentity("other", "", "교사", "teacher")
+        scoped = ReadOnlyClassroom(backend)
+        with patch("professor_review.review_authorized", return_value=True):
+            scoped.list_teacher_dashboard(reviewer)
+            with self.assertRaises(PermissionError):
+                scoped.list_teacher_dashboard(ordinary_teacher)
+            with self.assertRaises(PermissionError):
+                scoped.reissue_student_access_codes(reviewer, ["student"])
+            with self.assertRaises(PermissionError):
+                scoped.save_teacher_feedback(reviewer, "submission", 50, "", "reviewing")
+        with patch("professor_review.review_authorized", return_value=False):
+            with self.assertRaises(PermissionError):
+                scoped.list_teacher_dashboard(reviewer)
+        backend.list_teacher_dashboard.assert_called_once_with(reviewer)
+        backend.reissue_student_access_codes.assert_not_called()
+        backend.save_teacher_feedback.assert_not_called()
+
     def setUp(self):
         self.student = AppIdentity(
             uid="student-a",

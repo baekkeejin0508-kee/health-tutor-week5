@@ -10,7 +10,9 @@
 .st-key-hq_course_progress,
 [class*="st-key-hq_mission_card_"],
 .st-key-hq_simulation_entry,
-.st-key-hq_mission_reading,
+[class*="st-key-hq_mission_reading_"],
+[class*="st-key-hq_scenario_card_"],
+[class*="st-key-hq_selected_scenario_"],
 .st-key-hq_teacher_filters,
 [class*="st-key-hq_status_card_"],
 .st-key-hq_roster_card {
@@ -26,30 +28,88 @@
     border: 1px solid #dbe4e8;
     border-radius: 24px;
     padding: .45rem .7rem;
-    background: #fff;
+    background: var(--hq-button-bg, #e9f4ff);
     color: #25384b;
 }
+.st-key-hq_nav a[href$="/pbl_practice"] { --hq-button-bg: #e0f4ff; }
+.st-key-hq_nav a[href$="/app_rag_pbl"] { --hq-button-bg: #ffe6df; }
+.st-key-hq_nav a[href$="/student_submission"] { --hq-button-bg: #f0e8ff; }
+.st-key-hq_nav a[href$="/student_worksheet"] { --hq-button-bg: #fff0bf; }
 .st-key-hq_nav .st-key-hq_current_page a {
-    color: #006f68;
-    background: #e6f7f2;
-    border-color: #117c73;
+    border-color: #42617b;
+    box-shadow: inset 0 0 0 1px #42617b;
+    font-weight: 700;
 }
 .st-key-hq_course_progress { background: #eaf8f5; border-color: #b9e4db; }
-[class*="st-key-hq_mission_card_"][class*="_active"] { border-color: #73c5b9; }
-[class*="st-key-hq_mission_card_"][class*="_locked"] { background: #fdfefe; }
+[class*="st-key-hq_mission_card_0"], .st-key-hq_mission_reading_0, .st-key-hq_scenario_card_0, .st-key-hq_selected_scenario_0 {
+    --hq-card-bg: #edf7ff; --hq-card-line: #bcd8ef; --hq-button-bg: #cce8ff; --hq-button-ink: #17466b;
+}
+[class*="st-key-hq_mission_card_1"], .st-key-hq_mission_reading_1, .st-key-hq_scenario_card_1, .st-key-hq_selected_scenario_1 {
+    --hq-card-bg: #fff0eb; --hq-card-line: #f0c6b9; --hq-button-bg: #ffdbcf; --hq-button-ink: #773d33;
+}
+[class*="st-key-hq_mission_card_2"], .st-key-hq_mission_reading_2, .st-key-hq_scenario_card_2, .st-key-hq_selected_scenario_2 {
+    --hq-card-bg: #fff8df; --hq-card-line: #e8d391; --hq-button-bg: #f9e6a6; --hq-button-ink: #614904;
+}
+[class*="st-key-hq_mission_card_"], [class*="st-key-hq_mission_reading_"], [class*="st-key-hq_scenario_card_"],
+[class*="st-key-hq_selected_scenario_"] {
+    background: var(--hq-card-bg);
+    border-color: var(--hq-card-line);
+    min-width: 0;
+}
+[class*="st-key-hq_mission_card_"] p, [class*="st-key-hq_mission_reading_"] p, [class*="st-key-hq_scenario_card_"] p {
+    text-align: start;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}
+[class*="st-key-hq_mission_card_"][class*="_active"] { box-shadow: inset 0 0 0 1px #7495ad; }
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_mission_card_"]),
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_scenario_card_"]) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    align-items: stretch;
+}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_mission_card_"]) > [data-testid="stColumn"],
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_scenario_card_"]) > [data-testid="stColumn"] {
+    display: flex;
+    width: auto;
+    min-width: 0;
+}
 [data-testid="stMain"] h1 { font-size: clamp(1.7rem, 3.2vw, 2.25rem); letter-spacing: -.025em; }
 [data-testid="stMain"] h2 { font-size: clamp(1.3rem, 2.6vw, 1.6rem); }
 [data-testid="stMain"] h3 { font-size: clamp(1.1rem, 2.3vw, 1.3rem); }
-[data-testid="stMain"] [data-testid="stBaseButton-primary"],
-[data-testid="stMain"] [data-testid="stBaseButton-primaryFormSubmit"] {
-    background: #08766f;
-    border-color: #08766f;
-    color: #fff;
+[data-testid="stMain"] button[data-testid^="stBaseButton-"],
+[data-testid="stSidebar"] button[data-testid^="stBaseButton-"] {
+    background: var(--hq-button-bg, #eae3f8);
+    border: 1px solid #0002;
+    color: var(--hq-button-ink, #34254e);
     font-weight: 700;
     border-radius: 12px;
     min-height: 44px;
 }
-[data-testid="stMain"] button:disabled { opacity: .74; }
+[data-testid="stMain"] button[data-testid*="primary"] {
+    background: var(--hq-button-bg, #cdeee3);
+    color: var(--hq-button-ink, #16594e);
+}
+[data-testid="stMain"] [data-testid="stDownloadButton"] { --hq-button-bg: #ffe6ce; --hq-button-ink: #724321; }
+.st-key-hq_simulation_entry { --hq-button-bg: #ddedcc; --hq-button-ink: #3a571d; }
+.st-key-hq_status_card_team { background: #edf7ff; }
+.st-key-hq_status_card_individual { background: #f0faf3; }
+.st-key-hq_status_card_attendance { background: #fff0f5; }
+.st-key-hq_professor_login { background: #fff; border-radius: 18px; border-top: 4px solid #7ccfc1; }
+.st-key-hq_logout_global { --hq-button-bg: #ffe5ed; --hq-button-ink: #713b52; }
+.st-key-hq_switch_preview { --hq-button-bg: #e1efff; --hq-button-ink: #244978; }
+.st-key-sidebar_home { --hq-button-bg: #fff1ce; --hq-button-ink: #5a4b1f; }
+.st-key-ragpbl_previous { --hq-button-bg: #eae0fc; --hq-button-ink: #49386a; }
+.st-key-ragpbl_next_stage { --hq-button-bg: #d9efe2; --hq-button-ink: #295744; }
+.st-key-return_from_receipt { --hq-button-bg: #ffead7; --hq-button-ink: #744827; }
+.st-key-overview_roster_mode button[role="radio"]:nth-child(5n+1) { background: #e7f3ff; }
+.st-key-overview_roster_mode button[role="radio"]:nth-child(5n+2) { background: #ffe8ef; }
+.st-key-overview_roster_mode button[role="radio"]:nth-child(5n+3) { background: #fff0ce; }
+.st-key-overview_roster_mode button[role="radio"]:nth-child(5n+4) { background: #e5f6e9; }
+.st-key-overview_roster_mode button[role="radio"]:nth-child(5n) { background: #f0e6ff; }
+[data-testid="stMain"] button:disabled { opacity: .76; }
 [data-testid="stMain"] button:focus-visible, .st-key-hq_nav a:focus-visible {
     outline: 2px solid #08766f;
     outline-offset: 3px;
@@ -71,4 +131,10 @@
 @media (max-width: 640px) {
     [data-testid="stMainBlockContainer"] { padding: 3.5rem .9rem 2rem; }
     .st-key-hq_nav a { min-height: 44px; padding: .35rem .55rem; }
+}
+@media (max-width: 700px) {
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_mission_card_"]),
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-hq_scenario_card_"]) {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }

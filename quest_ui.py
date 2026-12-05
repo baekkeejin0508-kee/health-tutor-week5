@@ -1138,7 +1138,10 @@ def render_unit_inquiry_and_scenario_selection():
 
     _md_html("<hr style='margin: 1.2rem 0; border-color: #E0E7FF;'>")
 
-    # 4) 높이·크기가 완벽히 균형 잡힌 3열 모의실습 카드 (기초 · 중급 · 심화)
+    if st.session_state.get("hq_five_stage_flow"):
+        return
+
+    # Standalone workbook mission links.
     st.markdown("#### 4. 수준별 맞춤형 모의실습 3단계 (기초 · 중급 · 심화)")
 
     with st.container(key="mission_palette"):
@@ -1253,8 +1256,9 @@ def render_mission_runner():
                     st.session_state["hq_pending_sound"] = "pop"
                     st.rerun()
 
-    with st.container(border=True, key="hq_mission_reading"):
-        st.badge(f"{level_label} · {active_idx + 1}/{len(missions)}", color="green", icon=":material/assignment:")
+    with st.container(border=True, key=f"hq_mission_reading_{active_idx}"):
+        st.badge(f"{level_label} · {active_idx + 1}/{len(missions)}", color=("blue", "orange", "yellow")[active_idx],
+                 icon=":material/assignment:")
         st.subheader(clean_title, anchor=False)
         st.markdown("**환자 상황**")
         st.write(mission["situation"])
