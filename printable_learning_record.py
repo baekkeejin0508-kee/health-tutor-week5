@@ -7,14 +7,16 @@ def printable_learning_record(fields, *, team=False, show_print=True) -> str:
     identity, questions, missions, practice, feedback, growth = ([], [], [], [], [], [])
     mission_feedback = {}
     for label, value in fields:
+        stage = label.removesuffix(" AI 피드백").removesuffix(" 실습")
         if label in {"꽃별명", "학급과 단원", "모둠", "모둠원", "모둠대표"}:
             section = identity
         elif label == "간호 미션룸 질문" or label.startswith("단원 질문 "):
             section = questions
-        elif label in {"기초 실습 AI 피드백", "중급 실습 AI 피드백", "심화 실습 AI 피드백"}:
-            mission_feedback[label.removesuffix(" AI 피드백")] = value
-            continue
-        elif label in {"기초 실습", "중급 실습", "심화 실습"}:
+        elif stage in {"기초", "중급", "심화"}:
+            if label.endswith(" AI 피드백"):
+                mission_feedback[stage] = value
+                continue
+            label = stage
             section = missions
         elif "교사 평가" in label:
             section = feedback

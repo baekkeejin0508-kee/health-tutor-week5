@@ -921,9 +921,9 @@ def render_progress_tracker_board():
             </div>
             <div class="hq-tracker-grid">
                 {_pill("개념 질문", flags["q_done"])}
-                {_pill("기초 실습", flags["m1_done"], _completed_time(0))}
-                {_pill("중급 실습", flags["m2_done"], _completed_time(1))}
-                {_pill("심화 실습", flags["m3_done"], _completed_time(2))}
+                {_pill("기초", flags["m1_done"], _completed_time(0))}
+                {_pill("중급", flags["m2_done"], _completed_time(1))}
+                {_pill("심화", flags["m3_done"], _completed_time(2))}
                 {_pill("협력·제출", flags["team_done"] and flags["teacher_done"])}
             </div>
         </div>
@@ -1147,7 +1147,7 @@ def render_unit_inquiry_and_scenario_selection():
     with st.container(key="mission_palette"):
         m_cols = st.columns(3, gap="medium")
         badge_classes = ["hq-badge-basic", "hq-badge-inter", "hq-badge-adv"]
-        level_tags = ["기초 미션", "중급 미션", "심화 미션"]
+        level_tags = ["기초", "중급", "심화"]
         subs = st.session_state.get("hq_submissions", {})
 
         for idx, m in enumerate(missions):
@@ -1199,7 +1199,7 @@ def render_mission_runner():
         active_idx = min(active_idx, first_pending)
     mission = missions[active_idx]
     m_id = mission["id"]
-    level_tags = ["초급", "중급", "심화"] if firebase_mode else ["기초 모의실습", "중급 모의실습", "심화 모의실습"]
+    level_tags = ["기초", "중급", "심화"]
     level_label = level_tags[min(active_idx, 2)]
     clean_title = _clean_mission_title(mission.get("title", ""))
 

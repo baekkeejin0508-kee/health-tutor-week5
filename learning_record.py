@@ -35,7 +35,7 @@ def learning_record_fields(snapshot, submissions, *, teacher=False, private_labe
     for index, level in enumerate(("기초", "중급", "심화")):
         mission_id, title = missions[index] if index < len(missions) else ("", "")
         record = answers.get(mission_id) or {}
-        fields.append((f"{level} 실습", "\n".join(filter(None, (
+        fields.append((level, "\n".join(filter(None, (
             title, f"선택한 답: {record['selected_text']}" if record.get("selected_text") else "",
             f"나의 판단 근거: {record.get('rationale') or '미작성'}",
             f"AI 피드백: {record.get('ai_individual_feedback') or '기록 없음'}",

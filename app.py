@@ -223,7 +223,7 @@ if course_home:
     missions = get_current_scenario_data()["missions"]
     ready = simulation_ready(get_current_scenario_data())
     final_done = bool(st.session_state.get("hq_final_submission_id"))
-    levels = ("초급", "중급", "심화")
+    levels = ("기초", "중급", "심화")
     completed = [mission_passed(mission) for mission in missions]
     next_index = next((i for i, passed in enumerate(completed) if not passed), len(missions))
     with st.container(border=True, gap="small", key="hq_course_progress"):

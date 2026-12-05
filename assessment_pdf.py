@@ -67,13 +67,13 @@ def learning_record_fields(snapshot, submissions, *, teacher=False, private_labe
         idx = record.get("selected_idx")
         if not choice and type(idx) is int and 0 <= idx < len(options):
             choice = options[idx]
-        fields.append((f"{level} 실습", "\n".join((
+        fields.append((level, "\n".join((
             str(title), f"진행 상태: {'통과' if record.get('is_correct') else '재도전' if record else '미작성'}",
             f"선택한 답: {choice or '미작성'}", f"나의 판단 근거: {record.get('rationale') or '미작성'}",
             f"개인 성찰: {reflections.get(mission_id) or '미작성'}",
         )).strip()))
         if feedback := record.get("ai_individual_feedback"):
-            fields.append((f"{level} 실습 AI 피드백", feedback))
+            fields.append((f"{level} AI 피드백", feedback))
     discovery = snapshot.get("ragpbl_discovery") or {}
     selected = snapshot.get("ragpbl_shared_scenario") or next(
         (row for row in discovery.get("scenarios", []) if row.get("id") == snapshot.get("ragpbl_selected_id")), {}

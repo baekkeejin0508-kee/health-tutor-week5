@@ -10,7 +10,7 @@ from quest_data import UNIT_CATALOG
 from submission_views import render_worksheet_actions
 
 
-STEPS = ("예시 질문", "초급", "중급", "심화", "모의상황실습", "디지털 활동지")
+STEPS = ("예시 질문", "기초", "중급", "심화", "모의상황실습", "디지털 활동지")
 
 
 def render_presentation_demo():
@@ -35,7 +35,7 @@ def render_presentation_demo():
             st.subheader("예시 질문", anchor=False)
             for index, question in enumerate(questions[:2], 1):
                 st.text_input(f"질문 {index}", value=question, disabled=True)
-            st.button("질문 제출하고 초급 시작", type="primary", on_click=advance)
+            st.button("질문 제출하고 기초 시작", type="primary", on_click=advance)
     elif step < 4:
         index = step - 1
         mission = missions[index]
@@ -70,9 +70,9 @@ def render_presentation_demo():
         fields = [
             ("꽃별명", "동백"), ("학급과 단원", f"예시 학급 · {title}"),
             *[(f"단원 질문 {i}", question) for i, question in enumerate(questions[:2], 1)],
-            *[(label, f"완료 · {reason}") for label, reason in zip(("기초 실습", "중급 실습", "심화 실습"), reasoning)],
+            *[(label, f"완료 · {reason}") for label, reason in zip(STEPS[1:4], reasoning)],
             ("모의상황실습", f"상황 {'ABC'[selected]} · 완료"),
-            ("학생 성장기록", "초급·중급·심화 및 모의상황실습 완료"),
+            ("학생 성장기록", "기초·중급·심화 및 모의상황실습 완료"),
         ]
         render_worksheet_actions(fields, key="presentation")
 

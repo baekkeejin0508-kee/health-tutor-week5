@@ -42,7 +42,7 @@ def status_chart(counts, *, donut):
     ).properties(height=145, padding={"top": 14, "bottom": 10, "left": 8, "right": 14})
 
 
-MILESTONES = ("초급 완료", "중급 완료", "심화 완료", "모의상황실습 완료")
+MILESTONES = ("기초 완료", "중급 완료", "심화 완료", "모의상황실습 완료")
 
 
 def show_milestone_chart(counts, total):

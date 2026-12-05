@@ -28,14 +28,14 @@ BADGE_DEFINITIONS = {
     },
     "first_mission": {
         "id": "first_mission",
-        "title": "기초 모의실습 해결",
-        "desc": "기초 모의실습 상황에서 핵심 단서를 파악하고 첫 임상 판단 및 개인 서술을 완료했습니다.",
+        "title": "기초 단계 해결",
+        "desc": "기초 단계에서 핵심 단서를 파악하고 첫 임상 판단 및 개인 서술을 완료했습니다.",
         "competency": "기초 임상추론 역량",
     },
     "evidence_thinker": {
         "id": "evidence_thinker",
         "title": "중급 PBL 우선순위 추론가",
-        "desc": "중급 모의실습에서 환자안전과 법적 업무 경계를 고려해 우선순위 근거를 논리적으로 서술했습니다.",
+        "desc": "중급 단계에서 환자안전과 법적 업무 경계를 고려해 우선순위 근거를 논리적으로 서술했습니다.",
         "competency": "문제해결 역량",
     },
     "pbl_master": {
@@ -52,7 +52,7 @@ BADGE_DEFINITIONS = {
     },
 }
 
-FIRST_TRY_BADGES = {1: "초급 한 번에 통과", 2: "중급 한 번에 통과", 3: "심화 한 번에 통과"}
+FIRST_TRY_BADGES = {1: "기초 한 번에 통과", 2: "중급 한 번에 통과", 3: "심화 한 번에 통과"}
 for _step, _title in FIRST_TRY_BADGES.items():
     _badge_id = f"first_try_{_step}"
     BADGE_DEFINITIONS[_badge_id] = {
@@ -727,9 +727,9 @@ def export_submitted_reports_csv() -> bytes:
             "진도율(%)",
             "성취점수(XP)",
             "학생 질문(2~3개)",
-            "기초 모의실습(개인서술)",
-            "중급 모의실습(개인서술)",
-            "심화 모의실습(개인서술)",
+            "기초(개인서술)",
+            "중급(개인서술)",
+            "심화(개인서술)",
             "팀원 의견 비교",
             "팀 최종 해결안",
             "토의 후 성찰",
@@ -771,9 +771,9 @@ REPORT_COLUMNS = [
     ("진도율(%)", "progress_pct"),
     ("성장 코인", "xp"),
     ("학생 질문(2~3개)", "questions_summary"),
-    ("기초 모의실습(개인서술)", "basic_mission"),
-    ("중급 모의실습(개인서술)", "inter_mission"),
-    ("심화 모의실습(개인서술)", "adv_mission"),
+    ("기초(개인서술)", "basic_mission"),
+    ("중급(개인서술)", "inter_mission"),
+    ("심화(개인서술)", "adv_mission"),
     ("팀원 의견 비교", "peer_comparison"),
     ("팀 최종 해결안", "team_conclusion"),
     ("토의 후 성찰", "thought_change"),

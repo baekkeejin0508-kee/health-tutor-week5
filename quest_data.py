@@ -31,7 +31,7 @@ def _make_mission(
     return {
         "id": m_id,
         "step_num": step_num,
-        "level_label": level_label,  # "기초 모의실습" | "중급 모의실습" | "심화 모의실습"
+        "level_label": level_label,  # "기초" | "중급" | "심화"
         "question_type": f"{level_label} · PBL 문제해결",
         "estimated_minutes": 12,
         "title": title,
@@ -86,7 +86,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="INF_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 드레싱 보조 중 분비물 노출 시 손 위생 판단",
                         learning_objective="눈에 보이는 오염이나 체액 노출 가능성이 있을 때 물과 비누 손씻기 원칙을 적용하고 이유를 서술할 수 있다.",
                         situation="내과 병동에서 가상 환자 김OO님(68세)의 상처 드레싱 보조를 마치고 일회용 장갑을 벗었습니다. 처치 도중 장갑 표면에 환자 삼출물(진물)이 튀어 있었던 상태이며, 곧바로 다음 환자의 체온을 측정하러 가야 합니다.",
@@ -115,7 +115,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="INF_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 다인 대기실 내 고열·기침 환자 내원 시 비말주의 우선순위",
                         learning_objective="호흡기 유증상 환자 발견 시 비말 전파 차단을 위한 마스크 착용·거리 확보·보고 절차를 해결할 수 있다.",
                         situation="외래 대기실에 다른 환자 5명이 대기 중인데, 가상 환자 이OO님(74세)이 마스크를 쓰지 않은 채 38.5℃ 고열과 심한 기침을 하며 들어왔습니다.",
@@ -144,7 +144,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="INF_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 처치 후 노출된 주사바늘 발견 및 오염 환경 복합 해결",
                         learning_objective="주사침 자상 예방(No Recapping)과 혈액·체액 오염 환경 소독 원칙을 통합 적용하여 문제를 해결할 수 있다.",
                         situation="격리 처치실 정리를 돕던 중, 트레이 위 거즈 사이에 뚜껑이 열려 있는 사용한 주사바늘 1개가 놓여 있고 바닥에는 혈액 몇 방울이 떨어져 있는 것을 발견했습니다.",
@@ -202,7 +202,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="URI_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 빈뇨·다뇨·핍뇨·무뇨의 임상적 구분",
                         learning_objective="배뇨 횟수 변화(빈뇨)와 하루 총 배뇨량 변화(다뇨·핍뇨·무뇨)를 정확히 구분하고 설명할 수 있다.",
                         situation="병동 간호 인계 시간에 A환자는 '소량씩 하루 12번 화장실을 가는 상태'이고, B환자는 '24시간 총 소변량이 80mL밖에 나오지 않은 상태'라는 보고를 들었습니다.",
@@ -231,7 +231,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="URI_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 수술 후 배뇨 중단·하복부 팽만(급성 요정체) 대처와 업무 경계",
                         learning_objective="급성 요정체 의심 단서를 파악하고 침습적 처치 없이 관찰·보고 원칙을 적용할 수 있다.",
                         situation="수술 후 8시간째 소변을 보지 못한 가상 환자 박OO님(62세)이 '소변은 마려운데 나오지 않고 아랫배가 불룩하게 부풀어 터질 듯이 아파요'라며 식은땀을 흘리고 있습니다.",
@@ -260,7 +260,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="URI_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 유치도뇨관(Foley) 환자의 이동 보조 및 소변량 감소 시 복합 판단",
                         learning_objective="유치도뇨관 소변주머니 위치 관리와 배액관 굴곡 확인 등 비침습적 사정·보고를 수행할 수 있다.",
                         situation="유치도뇨관을 삽입한 환자를 휠체어로 이동시키려는데, 보호자가 소변주머니를 환자 무릎 위(방광보다 높은 위치)에 올려놓으려 합니다. 또한 지난 2시간 동안 소변주머니에 모인 소변량이 20mL로 갑자기 줄어든 상태입니다.",
@@ -318,7 +318,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="MSK_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 하지 봉와직염(연조직염)의 4대 국소 염증 징후 파악",
                         learning_objective="봉와직염의 전형적인 국소 염증 4대 징후(발적·열감·부종·통증)를 관찰하고 설명할 수 있다.",
                         situation="정강이 작은 상처 부위가 경계 없이 붉게 퍼지며 붓고, 만지면 뜨거우며 심한 통증과 오한을 호소하는 가상 환자 최OO님(55세)이 내원했습니다.",
@@ -347,7 +347,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="MSK_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 봉와직염 환자의 다리 거상·냉찜질 간호 및 온찜질·압출 금기 설명",
                         learning_objective="봉와직염 부위의 감염 확산을 막기 위해 압출·온찜질을 금하고 부위 거상(Elevation)과 냉찜질 원리를 적용할 수 있다.",
                         situation="봉와직염으로 입원한 최OO님이 '다리가 욱신거리는데 뜨거운 수건을 대고 손으로 짜내면 고름이 빠져서 빨리 낫지 않을까요?'라고 묻습니다.",
@@ -376,7 +376,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="MSK_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 석고붕대(Cast) 적용 환자의 구획증후군(5P 징후) 응급 포착 및 대처",
                         learning_objective="석고붕대 적용 후 말초 신경혈관 손상 단서(5P 징후)를 조기 포착하여 즉시 의료진에게 보고할 수 있다.",
                         situation="옆 침상에서 정강이 골절로 통깁스(석고붕대)를 한 가상 환자 정OO님(48세)이 '발가락 끝이 하얗게 창백하고 얼음처럼 차가우며, 바늘로 찌르는 듯 저리고 진통제를 먹어도 다리가 터질 것처럼 너무 아파요'라고 호소합니다.",
@@ -434,7 +434,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="VIT_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 정확한 혈압 측정을 위한 커프 선택과 팔의 위치",
                         learning_objective="혈압 측정 시 오차를 줄이기 위한 팔의 위치(심장 높이)와 측정 전 안정 원칙을 설명할 수 있다.",
                         situation="고혈압으로 내원한 가상 환자 한OO님(64세)이 계단을 급히 뛰어 올라온 직후 숨을 몰아쉬며 지금 당장 혈압을 재달라고 팔을 심장보다 훨씬 아래로 늘어뜨립니다.",
@@ -463,7 +463,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="VIT_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 호흡곤란 호소 환자의 최우선 체위(반좌위) 변경 및 보고",
                         learning_objective="호흡곤란 환자에게 폐 확장을 돕는 파울러 자세(반좌위)를 취해주고 호흡 양상을 보고할 수 있다.",
                         situation="폐렴으로 입원 중인 가상 환자 오OO님(71세)이 침대에 평평하게 누운 상태에서 갑자기 '숨이 차서 가슴이 답답해요'라며 호흡수가 분당 28회로 빨라졌습니다.",
@@ -492,7 +492,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="VIT_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 당뇨병 환자의 급성 저혈당 징후 포착 및 의식 수준별 안전 대처",
                         learning_objective="급성 저혈당 증상을 구분하고 의식 유무에 따른 안전한 당분 공급 및 보고 원칙을 적용할 수 있다.",
                         situation="인슐린 주사를 맞고 아침 식사를 거른 당뇨 환자 윤OO님(66세)이 병실 복도에서 식은땀을 뻘뻘 흘리며 손을 떨고 '어지럽고 기운이 하나도 없어요'라고 말합니다. 현재 환자는 의식이 또렷하여 대화가 가능하며 삼킴 장애가 없습니다.",
@@ -550,7 +550,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ETH_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 병동 실습 중 환자 개인정보 및 비밀유지 원칙 적용",
                         learning_objective="환자의 사생활과 의무기록 비밀유지 의무를 실제 병동 상황에서 실천할 수 있다.",
                         situation="병동 실습 중 같은 학교에 다니는 유명 학생이 옆 병실에 입원한 것을 보았습니다. 쉬는 시간에 친구가 카카오톡으로 '그 애 무슨 병으로 입원했어? 차트 사진 좀 찍어 보내줘!'라고 연락했습니다.",
@@ -579,7 +579,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ETH_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 어지러움을 호소하는 고령 입원 환자의 낙상 예방 간호",
                         learning_objective="낙상 고위험 환자의 병실 환경 위험요인을 제거하고 안전한 이동 보조 원칙을 적용할 수 있다.",
                         situation="혈압약을 복용 중인 78세 가상 환자 강OO님이 저녁에 '몸이 약간 어지러운데 밤에 혼자 화장실에 가도 되겠죠?'라고 말합니다. 현재 침대 난간(Side rail)이 내려가 있고 바닥에 물기가 약간 있습니다.",
@@ -608,7 +608,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ETH_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 수술 전 극심한 불안을 호소하는 환자와의 치료적 의사소통 및 보고",
                         learning_objective="불안을 겪는 환자에게 공감적·개방형 치료적 의사소통을 적용하고 간호사에게 연계할 수 있다.",
                         situation="내일 오전 첫 수술을 앞둔 가상 환자 조OO님(52세)이 잠을 이루지 못하고 눈물을 흘리며 '수술이 잘못되면 어쩌죠? 너무 무서워서 수술을 포기하고 싶어요'라고 말합니다.",
@@ -666,7 +666,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="HLN_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 신생아 저체온증 예방을 위한 보온 간호와 제대(배꼽) 관리",
                         learning_objective="신생아의 열 손실 기전을 이해하고 보온 유지 및 제대 청결·건조 원칙을 적용할 수 있다.",
                         situation="신생아실에서 목욕을 마친 신생아의 몸에 물기가 남아 있고, 에어컨 바람이 직접 닿는 곳에 아기 침대가 놓여 있습니다.",
@@ -695,7 +695,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="HLN_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 임신 34주 산모의 임신성 고혈압(자간전증) 위험 단서 포착 및 보고",
                         learning_objective="임신 후기 고혈압·부종·두통·시야장애(자간전증 단서)를 포착하여 안정 조치를 취하고 즉시 보고할 수 있다.",
                         situation="산부인과 외래에 내원한 임신 34주 산모 김OO님(33세)의 혈압이 155/100mmHg로 측정되었으며, 산모가 '요즘 아침마다 얼굴과 손가락이 퉁퉁 붓고 머리가 깨질 듯 아프면서 눈앞이 침침해요'라고 호소합니다.",
@@ -724,7 +724,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="HLN_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 치매 및 삼킴곤란(연하곤란) 노인 환자의 배회·식사 안전 복합 간호",
                         learning_objective="치매 노인의 존엄성을 지키는 배회 대처법과 연하곤란 노인의 흡인성 폐렴 예방 식사 보조를 통합 적용할 수 있다.",
                         situation="요양병원에 입원 중인 알츠하이머 치매 환자 이OO 어르신(82세)이 저녁 식사 시간에 '지금 내 아기 밥 주러 집에 가야 해!'라며 불안해하고, 식사 중 사레가 자주 들리는 연하곤란 증상이 있습니다.",
@@ -782,7 +782,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="PUB_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 감염병 생성 6요소(감염 사슬)와 예방 활동의 연결",
                         learning_objective="감염병 생성 6요소를 이해하고 손 씻기와 예방접종이 각각 어느 고리를 차단하는지 설명할 수 있다.",
                         situation="학교 보건교육 캠페인에서 학생들에게 '손 씻기·마스크 착용'과 '예방접종 맞기'가 감염 사슬의 어느 단계를 막아주는지 설명하려 합니다.",
@@ -811,7 +811,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="PUB_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 활동성 폐결핵 의심 환자 내원 시 공기주의(Airborne) 적용",
                         learning_objective="공기 전파 질환(결핵 등)의 특성을 이해하고 음압격리 및 N95 마스크 착용 원칙을 적용할 수 있다.",
                         situation="2주 이상 지속되는 기침, 객혈, 야간 발한으로 내원한 환자가 객담 검사에서 활동성 폐결핵으로 확인되어 격리 병실로 이동해야 합니다.",
@@ -840,7 +840,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="PUB_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 폭염 야외 활동 중 발생한 열사병(Heat Stroke) 응급 구별 및 대처",
                         learning_objective="열사병의 응급 단서(고체온·무한증·의식변화)를 포착하고 즉각적인 체온 하강 및 119 보고 조치를 수행할 수 있다.",
                         situation="폭염 경보가 내린 여름날 야외 체육활동 중 한 학생이 갑자기 쓰러졌습니다. 확인해 보니 피부가 매우 뜨겁고 건조하며(땀이 나지 않음), 체온이 40.4℃이고 부름에 횡설수설하며 의식이 흐려지고 있습니다.",
@@ -898,7 +898,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ANA_M1",
                         step_num=1,
-                        level_label="기초 모의실습",
+                        level_label="기초",
                         title="[기초] 폐순환에서 산소가 풍부한 동맥혈이 흐르는 혈관 구분",
                         learning_objective="체순환과 폐순환의 경로를 이해하고 폐동맥(정맥혈)과 폐정맥(동맥혈)의 특성을 정확히 구분할 수 있다.",
                         situation="해부생리 실습 중 환자의 산소포화도와 혈액순환 모형을 보며 '폐에서 가스교환을 마치고 깨끗한 산소를 가득 실은 혈액이 심장(좌심방)으로 돌아오는 혈관'을 찾아야 합니다.",
@@ -927,7 +927,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ANA_M2",
                         step_num=2,
-                        level_label="중급 모의실습",
+                        level_label="중급",
                         title="[중급] 관상동맥 혈류 장애(급성 흉통) 환자의 해부생리적 이해와 초기 대처",
                         learning_objective="심장 근육에 산소를 공급하는 관상동맥의 역할을 이해하고 급성 흉통 시 안정 및 즉시 보고 원칙을 적용할 수 있다.",
                         situation="휴게실에 앉아 있던 65세 환자가 갑자기 왼쪽 가슴을 움켜쥐며 '가슴을 쥐어짜는 듯이 아프고 왼쪽 어깨와 팔까지 통증이 뻗쳐요'라며 식은땀을 흘립니다.",
@@ -956,7 +956,7 @@ UNIT_CATALOG = {
                     _make_mission(
                         m_id="ANA_M3",
                         step_num=3,
-                        level_label="심화 모의실습",
+                        level_label="심화",
                         title="[심화] 대뇌 운동신경 교차 원리와 급성 뇌졸중(FAST 징후) 응급 대처",
                         learning_objective="대뇌 반구의 교차 지배 원리를 이해하고 급성 뇌졸중 단서(편마비·구음장애) 발견 시 낙상·흡인 예방 및 긴급 보고를 수행할 수 있다.",
                         situation="병동 휴게실에서 대화하던 70세 환자가 갑자기 오른쪽 입꼬리가 처지고, 오른쪽 팔에 힘이 빠져 물컵을 떨어뜨리며, 말이 어눌해지는(구음장애) 증상을 보입니다.",
