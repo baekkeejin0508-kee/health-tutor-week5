@@ -1376,8 +1376,8 @@ def _render_login_landing(settings: FirebaseSettings) -> None:
             st.html(f"""
                 <section class="hq-login-hero">
                   <div class="hq-login-brand">
-                    <img src="{_school_emblem_uri()}" alt="서울의료보건고등학교 교표" width="65" height="65">
-                    <div><strong>HEALTH QUEST</strong><span>서울의료보건고등학교</span></div>
+                    <img src="{_school_emblem_uri()}" alt="학교 교표" width="65" height="65">
+                    <strong>HEALTH QUEST</strong>
                   </div>
                   <h1><span>간호탐구</span> <span>PBL수업</span></h1>
                   <p>간호 미션을 풀고, 모의상황에서 모둠과 함께 판단 근거를 나누고 실습하세요.</p>

@@ -51,10 +51,6 @@
   letter-spacing: .09em;
 }
 
-.hq-login-brand span {
-  color: #355d65;
-}
-
 .hq-login-hero h1 {
   margin: clamp(1.5rem, 3vw, 2.9rem) 0 1.75rem;
   padding: 0;
@@ -166,7 +162,6 @@
   .hq-login-brand { gap: .65rem; }
   .hq-login-brand img { width: 3rem; height: 3rem; padding: 4px; }
   .hq-login-brand strong { font-size: 1rem; }
-  .hq-login-brand span { font-size: .86rem; }
   .hq-login-hero h1 {
     margin: .8rem 0 .45rem;
     font-size: clamp(1.48rem, 6.5vw, 2.5rem);
