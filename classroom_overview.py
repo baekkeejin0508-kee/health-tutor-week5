@@ -59,7 +59,8 @@ def show_milestone_chart(counts, total):
         ))
     )
     labels = chart.mark_text(align="left", dx=5, color="#172637").encode(text="완료:Q")
-    st.altair_chart((bars + labels).properties(height=168, padding=20, background="transparent"),
+    st.altair_chart((bars + labels).properties(
+                    height=168, padding={"top": 20, "bottom": 20, "left": 16, "right": 22}, background="transparent"),
                     width="stretch", theme=None, alt="단계별 완료 학생 수")
 
 
