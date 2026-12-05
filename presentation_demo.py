@@ -52,10 +52,11 @@ def render_presentation_demo():
             st.button(f"{STEPS[step]} 완료 · 다음 단계", type="primary", on_click=advance)
     elif step == 4:
         st.subheader("모의상황 A·B·C", anchor=False)
-        for index, col in enumerate(st.columns(3)):
-            with col.container(border=True, key=f"hq_scenario_card_{index}"):
+        cards = st.container(key="presentation_scenarios").columns(3)
+        for index, col in enumerate(cards):
+            with col.container(border=True, height="stretch", key=f"hq_scenario_card_{index}"):
                 st.badge(f"상황 {'ABC'[index]}", color=("blue", "orange", "yellow")[index])
-                st.write(missions[index]["title"].split("] ", 1)[-1])
+                st.container(height="stretch").write(missions[index]["title"].split("] ", 1)[-1])
                 st.button(f"상황 {'ABC'[index]} 선택", key=f"presentation_scenario_{index}", width="stretch",
                           on_click=lambda i=index: st.session_state.update(presentation_choice=i))
         selected = st.session_state.get("presentation_choice", 0)
