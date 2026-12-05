@@ -10,8 +10,9 @@ import streamlit as st
 
 REVIEW_UID = "health-quest-professor-review"
 REVIEW_EXPIRY = datetime.fromisoformat("2027-02-01T00:00:00+09:00")
-# The verifier combines the password with a separately delivered 192-bit random ID.
-REVIEW_VERIFIER = "e6b9c4d614597c62a36920e2eba1562f1703e0fc71dc414fba92da42b92e029e"
+# Require the private 192-bit invitation in addition to the requested numeric login.
+REVIEW_INVITE_HASH = "16c70d3c399c5d8bb2ecfc01192251af18c2b236d164aa2f6c221f20982de957"
+REVIEW_VERIFIER = "766eb120c3570901429addffbb0841a2b30ac4587843e822ae291dd72ad7427a"
 SESSION_LIFETIME = timedelta(hours=4)
 
 
@@ -38,22 +39,26 @@ def require_review_login(classroom_cohort: str) -> None:
     if review_authorized():
         return
     now = datetime.now(timezone.utc)
+    invite = st.query_params.get("review", "")
+    valid_invite = len(invite) <= 64 and compare_digest(sha256(invite.encode()).hexdigest(), REVIEW_INVITE_HASH)
     st.session_state.pop("hq_identity", None)
     with st.container(border=True, key="hq_professor_login", width=500, horizontal_alignment="left"):
-        st.title("교수님 평가용 로그인", anchor=False)
+        st.title("시연용 로그인", anchor=False)
         st.caption("HEALTH QUEST · 운영 학급 조회 전용")
         if now >= REVIEW_EXPIRY:
-            st.info("교수님 평가용 계정의 이용 기간이 종료되었습니다.")
+            st.info("시연용 계정의 이용 기간이 종료되었습니다.")
+        elif not valid_invite:
+            st.info("전달받은 시연용 전용 링크에서 열어 주세요.")
         else:
             with st.form("professor_review_login", clear_on_submit=True, border=False):
-                account = st.text_input("평가용 아이디", max_chars=80)
+                account = st.text_input("아이디", max_chars=80)
                 password = st.text_input("비밀번호", type="password", max_chars=128)
-                submit = st.form_submit_button("평가용으로 입장", type="primary", width="stretch")
+                submit = st.form_submit_button("로그인", type="primary", width="stretch")
             if submit:
                 attempt = monotonic()
                 if attempt - st.session_state.get("professor_review_last_attempt", -10) >= 2:
                     st.session_state["professor_review_last_attempt"] = attempt
-                    candidate = sha256(f"{account.strip()}\0{password}".encode()).hexdigest()
+                    candidate = sha256(f"{invite}\0{account.strip()}\0{password}".encode()).hexdigest()
                     if compare_digest(candidate, REVIEW_VERIFIER):
                         st.session_state.clear()
                         st.session_state["hq_classroom_cohort"] = classroom_cohort

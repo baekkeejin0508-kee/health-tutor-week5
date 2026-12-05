@@ -30,14 +30,54 @@ def status_chart(counts, *, donut):
         color=alt.Color("상태:N", scale=alt.Scale(domain=states, range=[STATUS_COLORS[state] for state in states]),
                         legend=alt.Legend(title=None, orient="bottom")),
         tooltip=["상태:N", "수:Q"],
-    )
+    ).properties(background="transparent")
     if donut:
-        return chart.mark_arc(innerRadius=40).encode(theta="수:Q").properties(height=155)
+        return chart.mark_arc(innerRadius=39, outerRadius=62, stroke="white", strokeWidth=1).encode(
+            theta="수:Q",
+        ).properties(height=172, padding={"top": 14, "bottom": 10, "left": 8, "right": 8})
     return chart.mark_bar(cornerRadiusEnd=4).encode(
         x=alt.X("수:Q", title="학생 수", scale=alt.Scale(domain=[0, max(sum(counts.values()), 1)]),
                 axis=alt.Axis(tickMinStep=1)),
         y=alt.Y("상태:N", title=None, sort=states),
-    ).properties(height=142)
+    ).properties(height=145, padding={"top": 14, "bottom": 10, "left": 8, "right": 14})
+
+
+MILESTONES = ("초급 완료", "중급 완료", "심화 완료", "모의상황실습 완료")
+
+
+def show_milestone_chart(counts, total):
+    rows = [{"단계": step, "완료": count, "전체": total} for step, count in zip(MILESTONES, counts)]
+    chart = alt.Chart(alt.Data(values=rows)).encode(
+        x=alt.X("완료:Q", title="완료 학생 수", scale=alt.Scale(domain=[0, max(1, total)]),
+                axis=alt.Axis(tickMinStep=1)),
+        y=alt.Y("단계:N", title=None, sort=list(MILESTONES)),
+        tooltip=["단계:N", "완료:Q", "전체:Q"],
+    )
+    bars = chart.mark_bar(cornerRadiusEnd=4).encode(
+        color=alt.Color("단계:N", legend=None, scale=alt.Scale(
+            domain=list(MILESTONES), range=["#65A5D4", "#DD8D7D", "#C39A28", "#299987"],
+        ))
+    )
+    labels = chart.mark_text(align="left", dx=5, color="#172637").encode(text="완료:Q")
+    st.altair_chart((bars + labels).properties(height=168, padding=20, background="transparent"),
+                    width="stretch", theme=None, alt="단계별 완료 학생 수")
+
+
+def milestone_counts(sessions, eligible_uids, covered):
+    completed = [set(), set(), set(), set(covered) & eligible_uids]
+    for row in sessions:
+        uid = row.get("student_uid")
+        unit = UNIT_CATALOG.get(row.get("hq_selected_unit"))
+        if uid not in eligible_uids or unit is None:
+            continue
+        answers = row.get("hq_submissions") or {}
+        for index, mission in enumerate(unit["scenarios"][0]["missions"][:3]):
+            answer = answers.get(mission["id"]) or {}
+            if answer.get("first_passed_at") or (answer.get("is_correct") and str(answer.get("rationale") or "").strip()):
+                completed[index].add(uid)
+        if row.get("ragpbl_review") or row.get("hq_final_submission_id"):
+            completed[3].add(uid)
+    return [len(group) for group in completed]
 
 
 def color_roster_status(value):
@@ -126,20 +166,25 @@ def render_classroom_overview(backend, teacher, settings, students, sessions, su
                 missing_teams = len(team_rows) - completed_teams
                 st.caption(f"제출 {completed_teams}모둠 · 미제출 {missing_teams}모둠")
                 st.altair_chart(status_chart({"제출": completed_teams, "미제출": missing_teams}, donut=True),
-                                width="stretch", alt="제출 및 미제출 모둠 수")
+                                width="stretch", theme=None, alt="제출 및 미제출 모둠 수")
             else:
                 st.caption("편성된 모둠이 없습니다.")
     with individual_col.container(border=True, key="hq_status_card_individual", height="stretch"):
         st.subheader("개인 제출 현황", anchor=False)
         st.caption(f"제출 {individual_count}명 · 미제출 {len(status_rows) - individual_count}명")
         st.altair_chart(status_chart({"제출": individual_count, "미제출": len(status_rows) - individual_count}, donut=False),
-                        width="stretch", alt="개인 자료 제출 및 미제출 학생 수")
+                        width="stretch", theme=None, alt="개인 자료 제출 및 미제출 학생 수")
     with attendance_col.container(border=True, key="hq_status_card_attendance", height="stretch"):
         st.subheader("출결 현황", anchor=False)
         st.caption(f"{day:%m월 %d일} · {attendance}")
         counts = ({"출석": len(status_rows) - absent_count, "결석": absent_count} if absences is not None
                   else {"미기록": len(status_rows)})
-        st.altair_chart(status_chart(counts, donut=True), width="stretch", alt="출석 및 결석 학생 수")
+        st.altair_chart(status_chart(counts, donut=True), width="stretch", theme=None, alt="출석 및 결석 학생 수")
+    with st.container(border=True):
+        st.subheader("단계별 완료 현황", anchor=False)
+        eligible_uids = set(profiles)
+        selected_sessions = [row for row in sessions if in_unit(row, "hq_selected_unit")]
+        show_milestone_chart(milestone_counts(selected_sessions, eligible_uids, covered), len(eligible_uids))
     with st.container(border=True, key="hq_roster_card"):
         st.subheader("제출 명단", anchor=False)
         if unit == "전체 단원":
@@ -150,11 +195,19 @@ def render_classroom_overview(backend, teacher, settings, students, sessions, su
         if team_view:
             rows = [row for row in team_rows if view == "모둠 전체" or row["최종 제출"] == "미제출"]
             st.caption(f"{len(rows)}모둠")
+            if view == "모둠 미제출" and team_rows:
+                chart_counts = {"제출": len(team_rows) - len(rows), "미제출": len(rows)}
+                st.altair_chart(status_chart(chart_counts, donut=True), width="stretch",
+                                theme=None, alt="모둠 미제출 비율")
         else:
             rows = [row for row in status_rows if view in (None, "학생 전체")
                     or (view == "결석 학생" and row["출결"] == "결석")
                     or (view == "개인 미제출" and row["개인 자료 제출"] == "미제출")]
             st.caption(f"{len(rows)}명")
+            if view == "개인 미제출":
+                chart_counts = {"제출": individual_count, "미제출": len(status_rows) - individual_count}
+                st.altair_chart(status_chart(chart_counts, donut=True), width="stretch",
+                                theme=None, alt="개인 미제출 비율")
         if rows:
             frame = pd.DataFrame(rows)
             colored = frame.style.apply(

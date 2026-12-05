@@ -247,9 +247,7 @@ if code_mode:
     ]
     sessions = [{**item, "student_name": current_names.get(item.get("student_uid"), item.get("student_name", ""))}
                 for item in sessions]
-teacher_menu = ["학급 현황", "제출·평가"]
-if not read_only:
-    teacher_menu.append("학급 관리")
+teacher_menu = ["학급 현황", "제출·평가", "학급 관리"]
 view = st.segmented_control("교사 메뉴", teacher_menu, default="학급 현황", key="teacher_view")
 if view == "학급 현황" or view is None:
     from classroom_overview import render_classroom_overview
@@ -258,6 +256,23 @@ if view == "학급 현황" or view is None:
     st.stop()
 
 if view == "학급 관리":
+    if read_only:
+        class_id = st.selectbox("학급", settings.class_ids, key="review_management_class")
+        roster = backend.list_access_roster(identity) if code_mode else students
+        st.subheader("학급 명단", anchor=False)
+        names = {row.get("uid"): row.get("alias") or row.get("display_name") or "별명 미선택"
+                 for row in roster if row.get("class_id") == class_id}
+        if names:
+            st.dataframe([{"학생": name} for name in sorted(names.values())], hide_index=True, width="stretch")
+        teams = backend.list_class_teams(identity, class_id)
+        labels = class_team_labels(settings.class_ids, class_id, teams)
+        st.subheader("모둠 편성", anchor=False)
+        if teams:
+            st.dataframe([{"모둠": labels[key], "모둠원": ", ".join(names.get(uid, "별명 미선택")
+                           for uid in team.get("member_uids", []))} for key, team in teams.items()],
+                         hide_index=True, width="stretch")
+        st.caption("조회 전용 세션에서는 명단이나 접속코드를 변경할 수 없습니다.")
+        st.stop()
     if code_mode:
         with st.expander("저장한 접속코드 CSV를 엑셀로 변환"):
             st.caption("이미 받은 접속코드 CSV를 올려 엑셀 파일로 저장하세요. 학생 코드는 그대로 사용할 수 있습니다.")

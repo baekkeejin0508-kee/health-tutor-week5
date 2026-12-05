@@ -66,12 +66,12 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
         st.error("Firebase 설정을 확인해 주세요. 학생 자료 보호를 위해 로그인 화면을 열 수 없습니다.")
         st.stop()
     reviewer = classroom_cohort == PRODUCTION_CLASSROOM and (
-        review_session() or st.query_params.get("review") == "1"
+        review_session() or "review" in st.query_params
     )
     if reviewer:
         st.html(Path(__file__).with_name("classroom_theme.css"))
         require_review_login(classroom_cohort)
-        identity = AppIdentity(REVIEW_UID, "", "평가용 교수님", "teacher")
+        identity = AppIdentity(REVIEW_UID, "", "시연용", "teacher")
         st.session_state["hq_identity"] = identity.as_dict()
     else:
         identity = require_authenticated_identity(firebase_settings)
@@ -87,8 +87,8 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
 
     if identity is not None:
         if reviewer:
-            st.sidebar.caption("교수님 평가용 · 조회 전용")
-            if st.sidebar.button("평가용 로그아웃", key="hq_logout_global"):
+            st.sidebar.caption("시연용 · 조회 전용")
+            if st.sidebar.button("로그아웃", key="hq_logout_global"):
                 exit_review()
         elif identity.uses_access_code:
             st.sidebar.caption(identity.name)

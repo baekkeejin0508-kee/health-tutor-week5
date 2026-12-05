@@ -62,26 +62,27 @@ class IntegratedAppTest(unittest.TestCase):
         backend.list_teacher_dashboard.return_value = {"users": [], "sessions": [], "submissions": []}
         backend.list_access_roster.return_value = []
         backend.get_class_absences.return_value = None
-        account, password = "review-fixture-identifier", "fixture-passphrase"
-        verifier = sha256(f"{account}\0{password}".encode()).hexdigest()
+        invite, account, password = "private-fixture-link", "review-fixture-identifier", "fixture-passphrase"
+        verifier = sha256(f"{invite}\0{account}\0{password}".encode()).hexdigest()
         at = AppTest.from_file("app_firebase.py", default_timeout=30)
         at.secrets["firebase"] = {"enabled": True}
-        at.query_params["review"] = "1"
+        at.query_params["review"] = invite
         with (patch("professor_review.REVIEW_VERIFIER", verifier),
+              patch("professor_review.REVIEW_INVITE_HASH", sha256(invite.encode()).hexdigest()),
               patch("firebase_integration.FirebaseBackend", return_value=backend)):
             at.run()
             self.assertFalse(at.exception)
             backend.list_teacher_dashboard.assert_not_called()
             at.text_input[0].set_value(account)
             at.text_input[1].set_value(password)
-            next(button for button in at.button if button.label == "평가용으로 입장").click().run()
+            next(button for button in at.button if button.label == "로그인").click().run()
             self.assertFalse(at.exception)
             self.assertIn("교사 평가 대시보드", [title.value for title in at.title])
             self.assertEqual(backend.list_teacher_dashboard.call_args.args[0].uid, "health-quest-professor-review")
             self.assertFalse(any(button.label == "출결 저장" for button in at.button))
             with patch("professor_review.REVIEW_EXPIRY", datetime.now(timezone.utc) - timedelta(seconds=1)):
                 at.run()
-            self.assertIn("교수님 평가용 로그인", [title.value for title in at.title])
+            self.assertIn("시연용 로그인", [title.value for title in at.title])
             backend.list_teacher_dashboard.assert_called_once()
 
     def test_class_rank_prefers_first_try_then_earlier_completion(self):
@@ -274,7 +275,7 @@ class IntegratedAppTest(unittest.TestCase):
         self.assertEqual(roster.loc["백합", "모둠 최종 제출"], "완료")
         self.assertEqual(roster.loc["목련", "출결"], "출석")
         self.assertEqual(roster.loc["목련", "모둠 최종 제출"], "미제출")
-        self.assertEqual(chart.call_count, 3)
+        self.assertEqual(chart.call_count, 4)
 
     def test_selecting_team_in_submission_opens_recording_instructions(self):
         identity = AppIdentity("student-test", "", "백합", "student", "1반", login_method="access_code")
