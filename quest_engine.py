@@ -52,6 +52,15 @@ BADGE_DEFINITIONS = {
     },
 }
 
+FIRST_TRY_BADGES = {1: "초급 한 번에 통과", 2: "중급 한 번에 통과", 3: "심화 한 번에 통과"}
+for _step, _title in FIRST_TRY_BADGES.items():
+    _badge_id = f"first_try_{_step}"
+    BADGE_DEFINITIONS[_badge_id] = {
+        "id": _badge_id,
+        "title": _title,
+        "desc": "첫 답에서 올바른 선택과 판단 근거를 제출했습니다. 보너스 10 XP.",
+        "competency": "간호 판단",
+    }
 
 def init_quest_state():
     """세션 상태 초기화 (KeyError 방지를 위해 모든 상태 키를 기본값으로 보장)."""
@@ -373,6 +382,7 @@ def evaluate_mission_submission(mission: dict, selected_idx: int, rationale: str
     )
     grounded = generate_grounded_feedback("mission_rationale", ai_prompt, ai_feedback)
 
+    submitted_at = _now_kst().strftime("%Y-%m-%d %H:%M:%S")
     result = {
         "mission_id": m_id,
         "level_label": level_label,
@@ -387,8 +397,17 @@ def evaluate_mission_submission(mission: dict, selected_idx: int, rationale: str
         "feedback_mode": grounded.mode,
         "teacher_review_needed": grounded.teacher_review_needed,
         "attempts": attempts,
-        "submitted_at": _now_kst().strftime("%Y-%m-%d %H:%M:%S"),
+        "submitted_at": submitted_at,
     }
+    earlier_pass = (prev_sub or {}).get("first_passed_at")
+    if not earlier_pass and prev_sub and prev_sub.get("is_correct") and len(str(prev_sub.get("rationale") or "").strip()) >= 10:
+        earlier_pass = prev_sub.get("submitted_at")
+    if earlier_pass:
+        result["first_passed_at"] = earlier_pass
+        result["first_pass_attempt"] = prev_sub.get("first_pass_attempt", prev_sub.get("attempts"))
+    elif is_correct and len(clean_rationale) >= 10:
+        result["first_passed_at"] = submitted_at
+        result["first_pass_attempt"] = attempts
     st.session_state["hq_submissions"][m_id] = result
     st.session_state["hq_pending_sound"] = "success" if is_correct else "try_again"
 
@@ -400,6 +419,15 @@ def evaluate_mission_submission(mission: dict, selected_idx: int, rationale: str
         xp_gain=30,
         badge_id="first_mission" if step_num == 1 else ("evidence_thinker" if step_num == 2 else None),
     )
+    if (st.session_state.get("hq_firebase_mode") and attempts == 1 and is_correct
+            and len(clean_rationale) >= 10 and step_num in FIRST_TRY_BADGES):
+        award_action_once(
+            action_key=f"mission_first_try:{m_id}",
+            action_type="첫 시도 통과",
+            label=FIRST_TRY_BADGES[step_num],
+            xp_gain=10,
+            badge_id=f"first_try_{step_num}",
+        )
 
     scenario = get_current_scenario_data()
     if simulation_ready(scenario):

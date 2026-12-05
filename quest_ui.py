@@ -1196,18 +1196,22 @@ def render_mission_runner():
         active_idx = min(active_idx, first_pending)
     mission = missions[active_idx]
     m_id = mission["id"]
-    level_tags = ["기초 학습", "중급 학습", "심화 학습"] if firebase_mode else ["기초 모의실습", "중급 모의실습", "심화 모의실습"]
+    level_tags = ["초급", "중급", "심화"] if firebase_mode else ["기초 모의실습", "중급 모의실습", "심화 모의실습"]
     level_label = level_tags[min(active_idx, 2)]
     clean_title = _clean_mission_title(mission.get("title", ""))
 
     existing_sub = st.session_state.get("hq_submissions", {}).get(m_id)
 
-    render_simple_guide(
-        step_tag=f"STEP 02 · {level_label}",
-        now_do="환자 상황과 단서를 확인하고 알맞은 판단 선택지와 개인 근거를 작성해 AI 튜터 피드백을 받으세요!",
-    )
+    if firebase_mode:
+        st.title("미션", anchor=False)
+        st.caption("상황을 읽고, 내 판단과 이유를 적으세요.")
+    else:
+        render_simple_guide(step_tag=f"STEP 02 · {level_label}", now_do="상황을 읽고, 내 판단과 이유를 적으세요.")
 
-    id_col, save_col = st.columns([2.2, 1])
+    if firebase_mode:
+        id_col = save_col = st.sidebar
+    else:
+        id_col, save_col = st.columns([2.2, 1])
     alias_student = record_uses_flower_alias(st.session_state.get("hq_identity") or {})
     with id_col:
         st.text_input(
@@ -1242,35 +1246,21 @@ def render_mission_runner():
                     f"{level_tags[min(i, 2)]}{done_mark}",
                     key=f"step_m_{m_item['id']}",
                     type="primary" if i == active_idx else "secondary",
-                    use_container_width=True,
+                    width="stretch",
                     disabled=bool(firebase_mode and i > first_pending),
                 ):
                     st.session_state["hq_active_mission_idx"] = i
                     st.session_state["hq_pending_sound"] = "pop"
                     st.rerun()
 
-    # [제시문 카드]
-    clues_html = " &nbsp;·&nbsp; ".join([f"<strong>{html.escape(c)}</strong>" for c in mission.get("clinical_clues", [])])
-    badge_cls = "hq-badge-basic" if active_idx == 0 else ("hq-badge-inter" if active_idx == 1 else "hq-badge-adv")
-
-    _md_html(
-        f"""
-        <div class="hq-card" style="margin-top:0.35rem;">
-            <div style="margin-bottom:0.4rem;">
-                <span class="{badge_cls}">{level_label} ({active_idx + 1}/{len(missions)})</span>
-                <span class="hq-badge-navy">{html.escape(mission.get('learning_objective', ''))}</span>
-            </div>
-            <h3 style="margin:0.15rem 0 0.65rem 0; font-size:1.22rem;">{html.escape(clean_title)}</h3>
-            <div style="font-size:0.95rem; background:#F8FAFC; padding:0.95rem 1.2rem; border-radius:14px; border:1.5px solid #E2E8F0; margin-bottom:0.65rem;">
-                <strong style="color:#312E81;">환자 상황</strong><br>
-                <span style="color:#1E293B;">{html.escape(mission['situation'])}</span>
-            </div>
-            <div style="font-size:0.9rem; background:#F0FDFA; padding:0.7rem 1.1rem; border-radius:12px; border:1.5px solid #99F6E4; color:#0F766E;">
-                <strong>핵심 단서</strong> &nbsp;|&nbsp; {clues_html}
-            </div>
-        </div>
-        """
-    )
+    with st.container(border=True, key="hq_mission_reading"):
+        st.badge(f"{level_label} · {active_idx + 1}/{len(missions)}", color="green", icon=":material/assignment:")
+        st.subheader(clean_title, anchor=False)
+        st.markdown("**환자 상황**")
+        st.write(mission["situation"])
+        with st.container(horizontal=True, gap="xsmall"):
+            for clue in mission.get("clinical_clues", []):
+                st.badge(clue, color="green")
 
     c_hint1, c_hint2 = st.columns([1.4, 1])
     with c_hint1:

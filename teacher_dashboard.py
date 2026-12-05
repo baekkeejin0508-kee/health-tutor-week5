@@ -76,12 +76,7 @@ inject_attachment_styles()
 is_lead_teacher = identity.email.strip().casefold() == LEAD_TEACHER_EMAIL
 if is_lead_teacher:
     st.badge("대표교사 · 최종 점수 확정 가능", color="green")
-teacher_count = len(settings.teacher_emails)
-teacher_scope = f"등록된 교사 계정 {teacher_count}개" if teacher_count else "등록된 교사 계정"
-st.caption(
-    f"현재 로그인: {identity.name} · {teacher_scope}가 "
-    f"{len(settings.class_ids)}개 반의 동일한 제출함을 공동으로 확인·평가합니다."
-)
+st.caption(f"{identity.name} 교사 · 담당 학급 {len(settings.class_ids)}개")
 if saved_receipt := st.session_state.pop("hq_rubric_saved", ""):
     st.session_state.pop(f"manual_status_{saved_receipt}", None)
     st.session_state.pop(f"manual_feedback_{saved_receipt}", None)
@@ -250,8 +245,6 @@ if code_mode:
     ]
     sessions = [{**item, "student_name": current_names.get(item.get("student_uid"), item.get("student_name", ""))}
                 for item in sessions]
-st.caption("학생 로그인 방식 · 개별 접속코드" if code_mode else "학생 로그인 방식 · Google")
-
 view = st.segmented_control("교사 메뉴", ["학급 현황", "제출·평가", "학급 관리"], default="학급 현황", key="teacher_view")
 if view == "학급 현황" or view is None:
     from classroom_overview import render_classroom_overview

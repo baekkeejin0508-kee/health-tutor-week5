@@ -3,18 +3,60 @@
 from datetime import datetime, timedelta, timezone
 
 import altair as alt
+import pandas as pd
 import streamlit as st
 
 from quest_data import UNIT_CATALOG
 from answer_quality import invalid_saved_team_answer
+from mission_standings import mission_standings, standings_table
 from student_access import distribution_mark
 
 
+STATUS_COLORS = {
+    "제출": "#087C70", "미제출": "#D68819", "출석": "#456BC0", "결석": "#C64D73", "미기록": "#7B8799",
+}
+CELL_COLORS = {
+    "제출": ("#DDF6EF", "#08675C"), "미제출": ("#FFF0D3", "#754506"),
+    "출석": ("#E7EFFF", "#294D9D"), "결석": ("#FCE5ED", "#922647"),
+    "미기록": ("#EEF1F6", "#4D5B6F"),
+}
+CLASS_COLORS = ("blue", "violet", "green", "orange", "yellow", "red")
+
+
+def status_chart(counts, *, donut):
+    states = list(counts)
+    rows = [{"상태": label, "수": count} for label, count in counts.items()]
+    chart = alt.Chart(alt.Data(values=rows)).encode(
+        color=alt.Color("상태:N", scale=alt.Scale(domain=states, range=[STATUS_COLORS[state] for state in states]),
+                        legend=alt.Legend(title=None, orient="bottom")),
+        tooltip=["상태:N", "수:Q"],
+    )
+    if donut:
+        return chart.mark_arc(innerRadius=40).encode(theta="수:Q").properties(height=155)
+    return chart.mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("수:Q", title="학생 수", scale=alt.Scale(domain=[0, max(sum(counts.values()), 1)]),
+                axis=alt.Axis(tickMinStep=1)),
+        y=alt.Y("상태:N", title=None, sort=states),
+    ).properties(height=142)
+
+
+def color_roster_status(value):
+    state = {"완료": "제출", "있음": "제출", "없음": "미기록"}.get(value, value)
+    if state in CELL_COLORS:
+        background, foreground = CELL_COLORS[state]
+        return f"background-color: {background}; color: {foreground}; font-weight: 600"
+    return ""
+
+
 def render_classroom_overview(backend, teacher, settings, students, sessions, submissions):
-    with st.container(horizontal=True):
-        class_id = st.selectbox("학급", settings.class_ids, key="overview_class")
-        unit = st.selectbox("실습 단원", ["전체 단원", *UNIT_CATALOG], key="overview_unit")
-        day = st.date_input("출결 날짜", datetime.now(timezone(timedelta(hours=9))).date(), key="overview_day")
+    with st.container(border=True, key="hq_teacher_filters"):
+        class_id = st.pills("학급", settings.class_ids, default=settings.class_ids[0], required=True,
+                            wrap=True, key="overview_class_pills")
+        unit_col, day_col = st.columns([2, 1])
+        unit = unit_col.selectbox("실습 단원", ["전체 단원", *UNIT_CATALOG], key="overview_unit")
+        day = day_col.date_input("출결 날짜", datetime.now(timezone(timedelta(hours=9))).date(), key="overview_day")
+    color = CLASS_COLORS[settings.class_ids.index(class_id) % len(CLASS_COLORS)]
+    st.badge(class_id, icon=":material/groups:", color=color)
     profiles = {row["uid"]: row for row in students if row.get("uid") and row.get("class_id") == class_id}
     try:
         if settings.student_login_mode == "access_code":
@@ -55,35 +97,46 @@ def render_classroom_overview(backend, teacher, settings, students, sessions, su
             "개인 학습 기록": "있음" if uid in practiced else "없음",
         })
     absent_count = sum(row["출결"] == "결석" for row in status_rows)
-    complete_count = sum(row["모둠 최종 제출"] == "완료" for row in status_rows)
-    missing_count = len(status_rows) - complete_count
-    with st.container(horizontal=True):
-        st.metric("명단 학생", len(status_rows), border=True)
-        st.metric("결석", absent_count if absences is not None else "미기록", border=True)
-        st.metric("모둠 제출 완료 학생", complete_count, border=True)
-        st.metric("모둠 미제출 학생", missing_count, border=True)
-    st.caption("출결은 선택한 날짜 기준입니다. 제출은 선택한 단원 누적 기준입니다.")
-    if unit == "전체 단원":
-        st.caption("전체 단원은 어느 한 단원에서라도 모둠 제출이 있으면 완료로 표시합니다.")
-    if settings.student_login_mode != "access_code":
-        st.caption("Google 로그인 학급의 명단은 앱에 등록을 마친 학생을 기준으로 표시합니다.")
     if not status_rows:
         st.info("이 학급에 표시할 학생이 없습니다.")
         return
+    attendance = f"결석 {absent_count}명" if absences is not None else "출결 미기록"
+    st.caption(f"명단 {len(status_rows)}명 · {attendance}")
 
-    chart_col, roster_col = st.columns([1, 2])
-    with chart_col.container(border=True):
+    individual_count = sum(row["개인 자료 제출"] == "있음" for row in status_rows)
+    team_col, individual_col, attendance_col = st.columns(3)
+    with team_col.container(border=True, key="hq_status_card_team", height="stretch"):
         st.subheader("모둠 제출 현황", anchor=False)
-        chart = alt.Chart(alt.Data(values=[
-            {"상태": "완료", "학생 수": complete_count},
-            {"상태": "미제출", "학생 수": missing_count},
-        ])).mark_arc(innerRadius=44).encode(
-            theta="학생 수:Q",
-            color=alt.Color("상태:N", scale=alt.Scale(domain=["완료", "미제출"], range=["#26816c", "#e8aa61"])),
-            tooltip=["상태:N", "학생 수:Q"],
-        ).properties(height=200)
-        st.altair_chart(chart, width="stretch", alt="완료 및 미제출 학생 수")
-    with roster_col.container(border=True):
+        try:
+            teams = backend.list_class_teams(teacher, class_id)
+        except Exception:
+            st.warning("모둠 편성을 불러오지 못했습니다.")
+        else:
+            if teams:
+                submitted_members = {
+                    frozenset(row.get("team_member_uids") or ()) for row in finals
+                } - {frozenset()}
+                completed_teams = sum(frozenset(team["member_uids"]) in submitted_members for team in teams.values())
+                st.caption(f"현재 편성 기준 · {completed_teams} / {len(teams)}모둠 제출")
+                st.altair_chart(status_chart({"제출": completed_teams, "미제출": len(teams) - completed_teams}, donut=True),
+                                width="stretch", alt="제출 및 미제출 모둠 수")
+            else:
+                st.caption("편성된 모둠이 없습니다.")
+    with individual_col.container(border=True, key="hq_status_card_individual", height="stretch"):
+        st.subheader("개인 제출 현황", anchor=False)
+        st.caption(f"개인 자료를 제출한 학생 {individual_count}명 / {len(status_rows)}명")
+        st.altair_chart(status_chart({"제출": individual_count, "미제출": len(status_rows) - individual_count}, donut=False),
+                        width="stretch", alt="개인 자료 제출 및 미제출 학생 수")
+    with attendance_col.container(border=True, key="hq_status_card_attendance", height="stretch"):
+        st.subheader("출결 현황", anchor=False)
+        st.caption(f"{day:%m월 %d일} · {attendance}")
+        counts = ({"출석": len(status_rows) - absent_count, "결석": absent_count} if absences is not None
+                  else {"미기록": len(status_rows)})
+        st.altair_chart(status_chart(counts, donut=True), width="stretch", alt="출석 및 결석 학생 수")
+    with st.container(border=True, key="hq_roster_card"):
+        st.subheader("학생별 제출", anchor=False)
+        if unit == "전체 단원":
+            st.caption("어느 한 단원에서라도 제출한 경우 완료로 표시합니다.")
         view = st.segmented_control("명단 보기", ["전체", "결석", "모둠 미제출", "개인 미제출", "학습 기록 없음"],
                                     default="전체")
         rows = [row for row in status_rows if view in (None, "전체")
@@ -92,9 +145,34 @@ def render_classroom_overview(backend, teacher, settings, students, sessions, su
                 or (view == "개인 미제출" and row["개인 자료 제출"] == "미제출")
                 or (view == "학습 기록 없음" and row["개인 학습 기록"] == "없음")]
         if rows:
-            st.dataframe(rows, hide_index=True, width="stretch", alt="날짜별 출결과 단원별 제출 현황")
+            frame = pd.DataFrame(rows)
+            colored = frame.style.apply(
+                lambda column: [color_roster_status(value) for value in column],
+                subset=frame.columns.drop("학생").tolist(),
+            )
+            st.dataframe(colored, hide_index=True, width="stretch", alt="날짜별 출결과 단원별 제출 현황")
         else:
             st.caption("해당 학생이 없습니다.")
+
+    if unit != "전체 단원" and st.toggle("미션 달성 순위", key="overview_show_standings"):
+        labels = {uid: student_label(uid) for uid in profiles}
+        eligible = (row for row in sessions if row.get("class_id") == class_id and row.get("student_uid") in labels)
+        rows = standings_table(mission_standings(eligible, unit), labels=labels)
+        st.caption("통과한 미션 수, 첫 시도 통과 수, 마지막 통과 시각 순으로 표시합니다.")
+        if rows:
+            st.dataframe(rows, hide_index=True, width="stretch", alt="선택한 학급과 단원의 미션 달성 순위")
+        else:
+            st.caption("이 단원에 미션을 통과한 학생이 없습니다.")
+
+    if unit in UNIT_CATALOG:
+        with st.expander("단원별 모의실습 예시 A·B·C"):
+            st.caption("수업 자료의 예시입니다. 학생 질문을 반영해 만든 상황은 실제 제출 기록에서 확인할 수 있습니다.")
+            missions = UNIT_CATALOG[unit]["scenarios"][0]["missions"]
+            for label, mission in zip("ABC", missions):
+                with st.container(border=True):
+                    st.markdown(f"**{label} · {mission['title'].split('] ', 1)[-1]}**")
+                    st.write(mission["situation"])
+                    st.caption(mission["reference_source"])
 
     with st.expander("선택한 날짜의 결석 기록"):
         st.caption("명단에서 결석한 학생의 꽃별명이나 이름을 고르면 결석 인원이 자동으로 계산됩니다.")

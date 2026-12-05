@@ -4,11 +4,12 @@ HEALTH QUEST — 간호 미션룸 (트렌디 에듀테크 스마트 디지털 �
 """
 import html
 import streamlit as st
-from firebase_integration import persist_learning_now
+from firebase_integration import current_identity, get_backend, load_firebase_settings, persist_learning_now
 from quest_engine import mission_passed, simulation_ready
 from quest_ai import get_ai_status
 from quest_data import SITE_CONFIG, UNIT_CATALOG
 from quest_engine import (
+    BADGE_DEFINITIONS,
     export_submitted_reports_xlsx,
     get_current_scenario_data,
     get_scenario_progress,
@@ -27,9 +28,9 @@ from quest_ui import (
 )
 
 st.set_page_config(
-    page_title=SITE_CONFIG["site_title"],
-    page_icon="🩺",
-    layout="wide",
+    page_title="HEALTH QUEST — 간호탐구 PBL" if st.session_state.get("hq_five_stage_flow") else SITE_CONFIG["site_title"],
+    page_icon=":material/clinical_notes:",
+    layout="centered" if st.session_state.get("hq_five_stage_flow") else "wide",
 )
 
 # 크롬 자동 번역 왜곡 방지
@@ -45,7 +46,8 @@ _md_html(
 )
 
 init_quest_state()
-inject_quest_css(reduce_motion=st.session_state.get("hq_reduce_motion", False))
+if not st.session_state.get("hq_five_stage_flow"):
+    inject_quest_css(reduce_motion=st.session_state.get("hq_reduce_motion", False))
 
 NAV_OPTIONS = [
     "STEP 01 · 단원 질문 & 피드백",
@@ -63,6 +65,7 @@ TOP_NAV_LABELS = ["단원 질문", "단계별 실습", "협력·피드백  \n인
 
 current_nav = st.session_state.get("hq_nav_view", NAV_OPTIONS[0])
 five_stage = st.session_state.get("hq_five_stage_flow", False)
+course_home = five_stage and not st.session_state.get("hq_is_pbl_page")
 if five_stage:
     current_nav = NAV_OPTIONS[1 if st.session_state.get("hq_is_pbl_page") else 0]
     st.session_state["hq_nav_view"] = current_nav
@@ -86,22 +89,23 @@ def _unit_display_name(unit_name: str) -> str:
 # ---------------------------------------------------------
 # 사이드바 (간결하고 산뜻한 구성을 적용)
 # ---------------------------------------------------------
-with st.sidebar:
-    _md_html(
-        f"""
-        <div class="hq-sidebar-brand notranslate" translate="no">
-            <div class="hq-sidebar-eyebrow">HEALTH QUEST</div>
-            <div class="hq-sidebar-title">{html.escape(SITE_CONFIG['site_title'])}</div>
-            <div class="hq-sidebar-copy">보건간호 PBL 디지털 워크북</div>
-        </div>
-        """
-    )
-    st.markdown("**1. 과목 및 단원 선택**")
-    subjects = ["전체 교과목 보기", "기초간호임상실무", "간호의 기초", "보건간호", "공중보건", "인체구조와 기능"]
-    chosen_subj = st.selectbox("교과목", subjects, index=0)
+if course_home:
+    st.title("간호탐구 PBL", anchor=False)
+
+with (st.container(border=True, key="hq_course_filters") if course_home else st.sidebar):
+    if not five_stage:
+        _md_html(
+            f'<div class="hq-sidebar-brand"><div class="hq-sidebar-title">{html.escape(SITE_CONFIG["site_title"])}</div></div>'
+        )
+    subjects = ["전체", *dict.fromkeys(unit["subject"] for unit in UNIT_CATALOG.values())]
+    if course_home:
+        chosen_subj = st.pills("교과목", subjects, default="전체", required=True, wrap=True,
+                              key="hq_course_subject_tabs", label_visibility="collapsed")
+    else:
+        chosen_subj = st.selectbox("교과목", subjects, index=0, key="hq_course_subject")
 
     all_unit_names = list(UNIT_CATALOG.keys())
-    if chosen_subj == "전체 교과목 보기":
+    if chosen_subj in (None, "전체"):
         filtered_units = all_unit_names
     else:
         filtered_units = [u for u in all_unit_names if UNIT_CATALOG[u].get("subject") == chosen_subj] or all_unit_names
@@ -109,38 +113,38 @@ with st.sidebar:
     cur_unit = st.session_state.get("hq_selected_unit", filtered_units[0])
     if cur_unit not in filtered_units:
         cur_unit = filtered_units[0]
-        st.session_state["hq_selected_unit"] = cur_unit
-        st.session_state["hq_selected_scenario_id"] = UNIT_CATALOG[cur_unit]["scenarios"][0]["scenario_id"]
-        st.session_state["hq_active_mission_idx"] = 0
-        st.session_state["hq_selected_term_idx"] = 0
 
     chosen_unit = st.selectbox(
         "실습 단원",
         filtered_units,
         index=filtered_units.index(cur_unit),
         format_func=_unit_display_name,
+        key="hq_course_unit",
     )
     if chosen_unit != st.session_state.get("hq_selected_unit"):
         st.session_state["hq_selected_unit"] = chosen_unit
         st.session_state["hq_selected_scenario_id"] = UNIT_CATALOG[chosen_unit]["scenarios"][0]["scenario_id"]
         st.session_state["hq_active_mission_idx"] = 0
         st.session_state["hq_selected_term_idx"] = 0
+        for key in ("hq_receipt_focus", "hq_receipt_success", "hq_team_recording_guide"):
+            st.session_state.pop(key, None)
+        st.query_params.pop("receipt", None)
         st.session_state["hq_pending_sound"] = "chime"
         st.rerun()
 
-    _md_html("<hr style='margin: 0.6rem 0; border-color: #E0E7FF;'>")
-    if five_stage:
-        from integrated_app_runtime import show_learning_steps
-
-        show_learning_steps()
-    else:
+if not five_stage:
+    with st.sidebar:
         st.session_state["hq_sidebar_nav_radio"] = st.session_state["hq_nav_view"]
         st.radio(
             "2. 학습 단계", NAV_OPTIONS, format_func=lambda value: NAV_SHORT_LABELS[value],
             key="hq_sidebar_nav_radio", on_change=_on_sidebar_nav_change,
         )
 
-    _md_html("<hr style='margin: 0.6rem 0; border-color: #E0E7FF;'>")
+with st.sidebar:
+    if five_stage:
+        st.caption("학습 기록은 선택한 단원에 저장됩니다.")
+    else:
+        _md_html("<hr style='margin: 0.6rem 0; border-color: #E0E7FF;'>")
     sound_val = st.toggle(
         "효과음 켜기",
         value=st.session_state.get("hq_sound_enabled", False),
@@ -166,15 +170,13 @@ with st.sidebar:
                 st.switch_page("app.py")
             st.rerun()
 
-    if st.session_state.get("hq_firebase_mode"):
-        st.info("개인 활동은 활동지에 자동 저장됩니다. 모의상황실습에서 모둠 초안을 공유하고 수행평가 제출에서 답안과 음성을 제출하세요.")
-    else:
+    if not five_stage:
         st.info("학습이 끝나면 ‘내 제출용 Excel 받기’로 파일을 저장하고, 선생님이 안내한 제출처에 올리세요.")
 
     ai_status = get_ai_status()
-    if ai_status["configured"]:
+    if not five_stage and ai_status["configured"]:
         st.caption("AI 피드백: 수업 자료 RAG · 보건튜터 팀 연결됨")
-    else:
+    elif not five_stage:
         st.caption("AI 피드백: 규칙형 안전 모드 · 서버 AI 설정 확인 필요")
 
     if not st.session_state.get("hq_integrated_mode", False):
@@ -198,7 +200,8 @@ cur_unit_obj = UNIT_CATALOG[st.session_state["hq_selected_unit"]]
 custom_topic_str = st.session_state.get("hq_custom_unit_topic", "")
 topic_badge_html = f"<span class='hq-hero-pill'>{html.escape(custom_topic_str)}</span>" if custom_topic_str else ""
 
-_md_html(
+if not five_stage:
+    _md_html(
     f"""
     <div class="hq-hero-banner notranslate" translate="no">
         <div>
@@ -213,40 +216,67 @@ _md_html(
 )
 
 # 실시간 진도율 보드
-if not st.session_state.get("hq_firebase_mode"):
+if not five_stage and not st.session_state.get("hq_firebase_mode"):
     render_progress_tracker_board()
 
-if st.session_state.get("hq_firebase_mode"):
+if course_home:
     missions = get_current_scenario_data()["missions"]
     ready = simulation_ready(get_current_scenario_data())
     final_done = bool(st.session_state.get("hq_final_submission_id"))
-    with st.container(horizontal=True):
-        for label, color, mission in zip(("기초", "중급", "심화"), ("blue", "violet", "orange"), missions):
-            st.badge(f"{label} · {'통과' if mission_passed(mission) else '미통과'}", color=color)
-        simulation_status = "제출 완료" if final_done else "열림" if ready else "잠김"
-        st.badge(f"모의상황실습 · {simulation_status}", color="green" if ready or final_done else "gray")
-    if final_done:
-        st.success("모의상황실습 최종 제출까지 완료했습니다. 수행평가 제출 화면에서 교사 평가를 확인하세요.")
-    elif ready:
-        st.success("기초·중급·심화를 모두 통과했습니다. 모의상황실습에서 개인 답안과 모둠 초안을 작성하세요.")
-        if st.button("모의상황실습 시작", key="integrated_simulation_start", type="primary", width="stretch"):
-            persist_learning_now()
-            st.switch_page("app_rag_pbl.py")
-    else:
-        missing = next(label for label, mission in zip(("기초", "중급", "심화"), missions) if not mission_passed(mission))
-        st.info(f"다음 관문은 {missing}입니다. 올바른 판단을 선택하고 자신의 근거를 제출하면 다음 단계가 열립니다.")
-        if st.button(f"{missing} 학습으로 이동", key="hq_next_learning"):
-            st.session_state["hq_active_mission_idx"] = next(i for i, m in enumerate(missions) if not mission_passed(m))
-            st.session_state["hq_nav_view"] = NAV_OPTIONS[1]
-            if five_stage:
+    levels = ("초급", "중급", "심화")
+    completed = [mission_passed(mission) for mission in missions]
+    next_index = next((i for i, passed in enumerate(completed) if not passed), len(missions))
+    with st.container(border=True, gap="small", key="hq_course_progress"):
+        st.subheader(_unit_display_name(st.session_state["hq_selected_unit"]), anchor=False)
+        st.progress(sum(completed) / len(missions), text=f"내 진도 · {sum(completed)} / {len(missions)} 완료")
+    for i, (level, mission) in enumerate(zip(levels, missions)):
+        card_state = "active" if i == next_index else "done" if completed[i] else "locked"
+        with st.container(border=True, gap="small", key=f"hq_mission_card_{i}_{card_state}"):
+            detail, action = st.columns([3, 1], vertical_alignment="center")
+            status = "완료" if completed[i] else "도전 가능" if i == next_index else "앞 단계 완료 후 열림"
+            marker = "check_circle" if completed[i] else "play_circle" if i == next_index else "lock"
+            detail.badge(f"{level} · {status}", color="green" if i <= next_index else "gray",
+                         icon=f":material/{marker}:")
+            detail.markdown(f"**{mission['title'].split('] ', 1)[-1]}**")
+            action_label = "다시 보기" if completed[i] else "시작" if i == next_index else "잠김"
+            if action.button(action_label, key=f"home_mission_{i}",
+                             type="primary" if i == next_index else "secondary",
+                             icon=":material/arrow_forward:" if i == next_index else None,
+                             disabled=i > next_index, width="stretch"):
+                st.session_state["hq_active_mission_idx"] = i
                 st.switch_page("pbl_practice.py")
-            st.rerun()
+    with st.container(border=True, key="hq_simulation_entry"):
+        if final_done:
+            st.page_link("student_submission.py", label="모둠 제출 확인", icon=":material/check:")
+        elif ready:
+            if st.button("모의실습 시작", key="integrated_simulation_start", type="primary"):
+                persist_learning_now()
+                st.switch_page("app_rag_pbl.py")
+        else:
+            st.caption(":material/lock: 미션 3개를 마치면 모의실습이 열려요.")
+    with st.expander("내 보상", icon=":material/workspace_premium:"):
+        st.badge(f"이 단원에서 모은 {st.session_state.get('hq_xp', 0)} XP",
+                 icon=":material/stars:", color="yellow")
+        st.caption("첫 시도에 정답과 판단 근거를 제출하면 배지와 10 XP를 받아요.")
+        with st.container(horizontal=True):
+            for badge in st.session_state.get("hq_earned_badges", []):
+                if badge in BADGE_DEFINITIONS:
+                    st.badge(BADGE_DEFINITIONS[badge]["title"], icon=":material/workspace_premium:", color="yellow")
+    identity = current_identity()
+    if identity and identity.role == "student" and st.toggle("우리 반 미션 순위", key="hq_show_standings"):
+        try:
+            rows = get_backend(load_firebase_settings()).get_student_mission_standings(identity, chosen_unit)
+        except Exception:
+            st.caption("순위를 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.")
+        else:
+            st.caption("통과한 미션 수, 첫 시도 통과 수, 마지막 통과 시각 순으로 정해요.")
+            if rows:
+                st.dataframe(rows, hide_index=True, width="stretch", alt="우리 반 미션 순위")
+            else:
+                st.caption("이 단원에 미션을 통과한 학생이 아직 없어요.")
 
 # 상단 3단계 네비게이션 탭 버튼
-if five_stage:
-    if current_nav == NAV_OPTIONS[0]:
-        st.page_link("pbl_practice.py", label="단계별 PBL 실습 시작", icon=":material/arrow_forward:")
-else:
+if not five_stage:
     with st.container(key="top_nav_palette"):
         top_cols = st.columns(3, gap="small")
         for idx, label in enumerate(NAV_OPTIONS):
@@ -267,9 +297,17 @@ render_one_time_notifications()
 active_view = st.session_state.get("hq_nav_view", NAV_OPTIONS[0])
 
 if active_view == "STEP 01 · 단원 질문 & 피드백":
-    render_unit_inquiry_and_scenario_selection()
+    if course_home:
+        with st.expander("단원 질문과 참고 자료"):
+            render_unit_inquiry_and_scenario_selection()
+    else:
+        render_unit_inquiry_and_scenario_selection()
 
 elif active_view == "STEP 02 · 기초·중급·심화 실습":
+    if five_stage and st.session_state.get("hq_firebase_mode") and simulation_ready(get_current_scenario_data()):
+        if st.button("모의실습 시작", key="integrated_simulation_start", type="primary"):
+            persist_learning_now()
+            st.switch_page("app_rag_pbl.py")
     render_mission_runner()
 
 elif active_view == "STEP 03 · 팀 협력 & 교사 피드백":

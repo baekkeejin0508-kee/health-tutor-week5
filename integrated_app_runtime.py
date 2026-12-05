@@ -1,5 +1,7 @@
 """Shared runtime for the two HEALTH QUEST integrated deployments."""
 
+from pathlib import Path
+
 import streamlit as st
 
 from firebase_integration import (
@@ -13,11 +15,18 @@ from quest_engine import get_current_scenario_data, init_quest_state, simulation
 from quest_data import UNIT_CATALOG
 
 
-def show_learning_steps():
-    with st.sidebar:
-        st.markdown("**2. 학습 단계**")
-        for path in ("app.py", "pbl_practice.py", "app_rag_pbl.py", "student_submission.py", "student_worksheet.py"):
-            st.page_link(path)
+def render_student_menu(pages, active_page):
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                      border=True, key="hq_brand"):
+        st.markdown("**:green[HEALTH QUEST]**", width="content")
+        st.badge(f"{st.session_state.get('hq_xp', 0)} XP", icon=":material/stars:", color="yellow")
+    with st.container(horizontal=True, wrap=True, gap="xsmall", vertical_alignment="center", key="hq_nav"):
+        for page in pages:
+            if page.url_path == active_page.url_path:
+                with st.container(key="hq_current_page", width="content"):
+                    st.page_link(page, width="content")
+            else:
+                st.page_link(page, width="content")
 
 
 def open_simulation() -> None:
@@ -58,6 +67,8 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     if student_login_mode:
         st.session_state["hq_fixed_student_login_mode"] = student_login_mode
 
+    if identity is not None:
+        st.html(Path(__file__).with_name("classroom_theme.css"))
     st.session_state["hq_integrated_mode"] = True
     init_quest_state()
     preview = False
@@ -98,21 +109,21 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
     pages = [
         st.Page(
             "app.py",
-            title="1. 간호 미션룸" if firebase_settings.enabled else "간호 미션룸",
+            title="간호탐구 PBL" if firebase_settings.enabled else "간호 미션룸",
             icon=":material/clinical_notes:",
             default=True,
         )
     ]
 
     if firebase_settings.enabled:
-        pages.append(st.Page("pbl_practice.py", title="2. 단계별 PBL 실습", url_path="pbl_practice",
+        pages.append(st.Page("pbl_practice.py", title="미션", url_path="pbl_practice",
                              icon=":material/assignment:"))
 
     if firebase_settings.enabled or simulation_ready(get_current_scenario_data()):
         pages.append(
             st.Page(
                 "app_rag_pbl.py",
-                title="3. 모의상황실습" if firebase_settings.enabled else "모의상황실습",
+                title="모의실습" if firebase_settings.enabled else "모의상황실습",
                 icon=":material/biotech:",
             )
         )
@@ -121,19 +132,18 @@ def run_integrated_app(*, firebase_required: bool = False, student_login_mode: s
         pages.append(
             st.Page(
                 "student_submission.py",
-                title="4. 수행평가 제출",
+                title="제출",
                 icon=":material/upload_file:",
                 url_path="student_submission",
             )
         )
-        pages.append(st.Page("student_worksheet.py", title="5. 활동지", icon=":material/description:"))
+        pages.append(st.Page("student_worksheet.py", title="활동지", icon=":material/description:"))
 
-    navigation = st.navigation(pages, position="top")
+    navigation = st.navigation(pages, position="hidden" if firebase_settings.enabled else "top")
     if firebase_settings.enabled:
         st.session_state["hq_five_stage_flow"] = True
         st.session_state["hq_is_pbl_page"] = navigation.url_path == "pbl_practice"
-        if navigation.url_path not in {"", "pbl_practice"}:
-            show_learning_steps()
+        render_student_menu(pages, navigation)
     if st.session_state.pop("hq_open_simulation", False) and simulation_ready(get_current_scenario_data()):
         if not st.session_state.get("hq_firebase_sync_error"):
             open_simulation()

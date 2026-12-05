@@ -3,9 +3,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from firebase_integration import AppIdentity, PRODUCTION_CLASSROOM, PRODUCTION_GOOGLE_CLASSROOM
+from mission_standings import mission_standings, standings_table
 from quest_data import UNIT_CATALOG
 from rag_pbl_single_agent import DiscoveryResult, PBLReview
 from student_access import code_digest, generate_access_code
@@ -54,6 +56,23 @@ def _open_teacher_submission(at, submission_id, *, individual=False):
 
 
 class IntegratedAppTest(unittest.TestCase):
+    def test_class_rank_prefers_first_try_then_earlier_completion(self):
+        unit = next(iter(UNIT_CATALOG))
+        mission = UNIT_CATALOG[unit]["scenarios"][0]["missions"][0]["id"]
+
+        def session(uid, attempt, time):
+            return {"student_uid": uid, "hq_selected_unit": unit,
+                    "hq_submissions": {mission: {"first_passed_at": f"2026-12-05 10:{time}:00",
+                                                 "first_pass_attempt": attempt}}}
+
+        rows = mission_standings([session("late", 1, "08"), session("early", 1, "05"),
+                                  session("retry", 2, "03"), session("tie", 1, "05")], unit)
+        self.assertEqual([(row["uid"], row["순위"]) for row in rows],
+                         [("early", 1), ("tie", 1), ("late", 3), ("retry", 4)])
+        public = standings_table(rows, current_uid="late")
+        self.assertEqual([row["학생"] for row in public], ["같은 반 학생", "같은 반 학생", "나", "같은 반 학생"])
+        self.assertTrue(all("uid" not in row for row in public))
+
     def test_teacher_can_print_team_worksheet_before_final_submission(self):
         teacher = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")
         backend = Mock()
@@ -145,12 +164,18 @@ class IntegratedAppTest(unittest.TestCase):
             at.button(key="hq_switch_preview").click().run()
             self.assertFalse(at.exception)
             self.assertEqual(at.session_state["hq_identity"]["role"], "teacher")
-            self.assertEqual([link.label for link in at.sidebar.get("page_link")],
-                             ["1. 간호 미션룸", "2. 단계별 PBL 실습", "3. 모의상황실습", "4. 수행평가 제출", "5. 활동지"])
+            self.assertEqual(at.title[0].value, "간호탐구 PBL")
+            self.assertFalse(at.sidebar.get("page_link"))
             at.switch_page("app_rag_pbl.py").run()
             at.button(key="ragpbl_new_learning").click().run()
             self.assertFalse(at.exception)
-            self.assertTrue(any(element.label == "교과목" for element in at.sidebar.selectbox))
+            self.assertEqual(at.session_state["hq_course_subject_tabs"], "전체")
+            at.switch_page("app.py").run()
+            at.session_state["hq_receipt_focus"] = "previous-unit-receipt"
+            unit_picker = at.selectbox(key="hq_course_unit")
+            unit_picker.select_index(1).run()
+            self.assertFalse(at.exception)
+            self.assertNotIn("hq_receipt_focus", at.session_state)
             at.switch_page("student_submission.py").run()
             self.assertFalse(at.exception)
             self.assertTrue(next(b for b in at.button if "녹음을 교사에게 제출" in b.label).disabled)
@@ -196,6 +221,7 @@ class IntegratedAppTest(unittest.TestCase):
         teacher = AppIdentity("teacher-test", "teacher@example.test", "교사", "teacher")
         backend = Mock()
         backend.get_class_absences.return_value = {"b"}
+        backend.list_class_teams.return_value = {"햇살": {"member_uids": ["a", "b"]}}
         backend.list_teacher_dashboard.return_value = {
             "users": [
                 {"uid": uid, "role": "student", "class_id": "1반", "display_name": name}
@@ -211,7 +237,8 @@ class IntegratedAppTest(unittest.TestCase):
         at.secrets["firebase"] = {"enabled": True}
         at.secrets["authz"] = {"student_login_mode": "google", "class_ids": ["1반"]}
         at.session_state["hq_identity"] = teacher.as_dict()
-        with patch("firebase_integration.get_backend", return_value=backend):
+        with (patch("firebase_integration.get_backend", return_value=backend),
+              patch("streamlit.altair_chart", wraps=st.altair_chart) as chart):
             at.run()
         self.assertFalse(at.exception)
         roster = at.dataframe[0].value.set_index("학생")
@@ -219,6 +246,7 @@ class IntegratedAppTest(unittest.TestCase):
         self.assertEqual(roster.loc["백합", "모둠 최종 제출"], "완료")
         self.assertEqual(roster.loc["목련", "출결"], "출석")
         self.assertEqual(roster.loc["목련", "모둠 최종 제출"], "미제출")
+        self.assertEqual(chart.call_count, 3)
 
     def test_selecting_team_in_submission_opens_recording_instructions(self):
         identity = AppIdentity("student-test", "", "백합", "student", "1반", login_method="access_code")
@@ -460,7 +488,7 @@ class IntegratedAppTest(unittest.TestCase):
             self.assertEqual(at.session_state["hq_identity"]["uid"], identity.uid)
             self.assertTrue(any(item.value == "제출 내용 확인" for item in at.title))
             self.assertTrue(any(item.value == "모둠이 합의한 공동 답안" for item in at.text))
-            next(button for button in at.button if button.label == "제출 화면과 전체 기록으로 돌아가기").click().run()
+            at.button(key="return_from_receipt").click().run()
             self.assertFalse(at.exception)
             self.assertTrue(any(item.value == "수행평가 자료 제출" for item in at.title))
 
@@ -649,9 +677,9 @@ class IntegratedAppTest(unittest.TestCase):
             at.secrets["firebase"] = {"enabled": True}
             at.run()
             self.assertFalse(at.exception)
-            at.button(key="hq_next_learning").click().run()
-            self.assertTrue(next(button for button in at.button if button.label == "중급 학습").disabled)
-            self.assertTrue(next(button for button in at.button if button.label == "심화 학습").disabled)
+            at.button(key="home_mission_0").click().run()
+            self.assertTrue(next(button for button in at.button if button.label == "중급").disabled)
+            self.assertTrue(next(button for button in at.button if button.label == "심화").disabled)
             _complete_current_scenario(at)
             answers = at.session_state["hq_submissions"]
             next(iter(answers.values()))["is_correct"] = False

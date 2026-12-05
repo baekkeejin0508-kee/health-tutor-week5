@@ -138,13 +138,20 @@ def show_team_recording_guide() -> None:
 focused_receipt = st.session_state.get("hq_receipt_focus", "") or st.query_params.get("receipt", "")
 if focused_receipt:
     st.title("제출 내용 확인", anchor=False)
-    st.button("제출 화면과 전체 기록으로 돌아가기", on_click=clear_receipt_focus)
+    with st.container(horizontal=True):
+        st.button("제출 화면으로 돌아가기", key="return_from_receipt", on_click=clear_receipt_focus)
+        if st.session_state.get("hq_five_stage_flow"):
+            st.page_link("app.py", label="다른 단원 고르기")
     if result := st.session_state.pop("hq_receipt_success", ""):
         st.success(f"교사 제출함에 저장했습니다. 제출번호 {result[:8]}")
     show_receipts(focused_receipt)
     st.stop()
 
 st.title("수행평가 자료 제출", anchor=False)
+with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+    st.caption(f"선택한 단원 · {st.session_state.get('hq_selected_unit', '')}")
+    if st.session_state.get("hq_five_stage_flow"):
+        st.page_link("app.py", label="다른 단원 고르기")
 st.caption(identity.name if identity.uses_flower_alias else f"{identity.class_id} · {identity.student_number} {identity.name}")
 st.caption("공동 초안을 바탕으로 최종답안을 정리하고 대표가 답안을 보며 녹음합니다.")
 st.info("실제 환자의 얼굴·이름·연락처·진료정보가 포함된 파일은 제출하지 마세요.", icon=":material/privacy_tip:")

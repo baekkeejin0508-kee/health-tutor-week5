@@ -627,7 +627,8 @@ if identity and visible == 2 and not shared_scenario and identity.uid != represe
 elif identity and visible == 2 and shared_scenario:
     st.info("대표가 확정한 상황입니다. ‘다음 · 개인 해결안’으로 이동해 답안을 작성하세요.")
 elif discovery and visible in (None, 2):
-    st.header("2. 모의실습 상황 3개 중 하나 선택", icon=":material/view_carousel:")
+    st.header("모의실습 상황 고르기", anchor=False)
+    st.caption(f"단원 · {unit_display_name(unit_name)}")
     if identity:
         st.caption("대표 학생은 모둠원과 세 상황을 비교한 뒤 함께 해결할 상황 하나를 확정하세요.")
     else:
@@ -635,14 +636,15 @@ elif discovery and visible in (None, 2):
     cards = st.container(key="ragpbl_scenarios").columns(3, gap="medium")
     for column, item in zip(cards, discovery.scenarios):
         with column.container(border=True, height="stretch"):
-            st.badge(f"상황 {item.id}", color="blue")
+            st.badge(f"상황 {item.id}", color="green")
             st.subheader(item.title)
             st.markdown(item.hospital_situation)
-            st.caption("핵심 단서")
-            for clue in item.clinical_clues:
-                st.markdown(f"- {clue}")
-            st.caption("연결할 개념: " + " · ".join(item.concepts_to_use))
             st.markdown(item.pbl_task)
+            with st.expander(f"상황 {item.id}의 단서와 단원 근거"):
+                for clue in item.clinical_clues:
+                    st.markdown(f"- {clue}")
+                st.caption("연결할 개념 · " + " · ".join(item.concepts_to_use))
+                st.caption(item.evidence_summary)
             st.space("stretch")
             selected = not identity and st.session_state.ragpbl_selected_id == item.id
             button_label = f"상황 {item.id} 선택"

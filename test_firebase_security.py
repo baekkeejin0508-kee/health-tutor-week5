@@ -426,6 +426,43 @@ class FirebaseAuthorizationTest(unittest.TestCase):
         doc.create.assert_called_once()
         backend.bucket.blob.assert_called_once()
 
+    def test_one_team_can_have_distinct_final_records_in_multiple_units(self):
+        from quest_data import UNIT_CATALOG
+
+        backend = FirebaseBackend.__new__(FirebaseBackend)
+        backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time")
+        backend.db = Mock()
+        backend.bucket = Mock(name="bucket")
+        backend.bucket.name = "test-bucket"
+        student = AppIdentity("student", "", "백합", "student", "1반", login_method="access_code")
+        backend.get_student_team = Mock(return_value={
+            "team_key": "햇살", "name": "햇살", "member_uids": [student.uid], "aliases": ["백합"],
+        })
+        docs = {}
+
+        def new_document(doc_id):
+            if doc_id not in docs:
+                doc = Mock(id=doc_id)
+                doc.get.return_value.to_dict.return_value = None
+                doc.create.side_effect = lambda record: setattr(doc.get.return_value.to_dict, "return_value", record)
+                docs[doc_id] = doc
+            return docs[doc_id]
+
+        backend.db.collection.return_value.document.side_effect = new_document
+        units = [next(unit for unit in UNIT_CATALOG if label in unit)
+                 for label in ("감염관리", "배뇨", "모자보건과 노인간호")]
+        receipts = []
+        for unit in units:
+            answer = f"{unit}에서 환자 상태를 확인하고 관찰한 내용을 담당 간호사에게 보고합니다."
+            backend.get_team_draft = Mock(return_value={"representative_uid": student.uid, "answer": answer})
+            receipts.append(backend.create_submission(student, {
+                "activity": "final_simulation", "unit_name": unit, "submission_type": "팀", "reflection": answer,
+            }, [("recording.wav", "audio/wav", b"test audio")]))
+        self.assertEqual(len(set(receipts)), len(units))
+        for receipt, unit in zip(receipts, units):
+            docs[receipt].create.assert_called_once()
+            self.assertEqual(docs[receipt].create.call_args.args[0]["unit_name"], unit)
+
     def test_rubric_saves_item_scores_and_calculates_total_on_server(self):
         backend = FirebaseBackend.__new__(FirebaseBackend)
         backend._firestore = SimpleNamespace(SERVER_TIMESTAMP="server-time", transactional=lambda callback: callback)

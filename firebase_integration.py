@@ -1017,6 +1017,21 @@ class FirebaseBackend:
         require_role(identity, "student")
         return self._learning_document(identity, unit).get().to_dict() or {}
 
+    def get_student_mission_standings(self, identity: AppIdentity, unit: str) -> list[dict]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+        from mission_standings import mission_standings, standings_table
+        from quest_data import UNIT_CATALOG
+
+        require_role(identity, "student")
+        if identity.class_id not in self.settings.class_ids or unit not in UNIT_CATALOG:
+            return []
+        query = self._collection("learning_sessions").where(filter=FieldFilter("class_id", "==", identity.class_id))
+        query = query.where(filter=FieldFilter("hq_selected_unit", "==", unit)).select(
+            ["student_uid", "hq_selected_unit", "hq_submissions"]
+        )
+        rankings = mission_standings((doc.to_dict() for doc in query.stream(timeout=12)), unit)
+        return standings_table(rankings, current_uid=identity.uid)
+
     def save_learning_snapshot(self, identity: AppIdentity, snapshot: Mapping[str, Any]) -> None:
         require_role(identity, "student")
         payload = dict(_json_safe(snapshot))
